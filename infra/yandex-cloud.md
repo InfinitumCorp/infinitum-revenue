@@ -175,14 +175,29 @@ How Russian clients reach their server: by the residency on their Cumulus ID acc
 | ei·det·ic | `eidetic-russia` | to create (sanctions check advised before taking clients) |
 | Zerkalo | `zerkalo-russia` | to create (sanctions/export check advised before taking clients) |
 | VEIL</> VPN (site and API) | `veil-russia` | to create (moves ru.infinitumveilvpn.app off russia-web) |
-| Infinitum Corporation site | `infinitum-site-russia` | to create (moves ru.infinitumcorporation.ai off russia-web) |
-| Infinitum Academy | `academy-russia` | to create |
+| Infinitum Corporation site | `infinitum-site-russia` | to create (moves ru.infinitumcorporation.ai off russia-web); repo [infinitum-site-ru](https://github.com/InfinitumCorp/infinitum-site-ru) ready |
+| Infinitum Academy | `academy-russia` | to create; repo [infinitum-academy-ru](https://github.com/InfinitumCorp/infinitum-academy-ru) ready, host `ru-academy.infinitumcorporation.ai` (sanctions/export check advised: irregular-warfare and counter-drone courses) |
 | PRPGND | `prpgnd-russia` | to create |
 | VYRAL London | `vyral-russia` | to create |
-| Aleph PR | `aleph-russia` | to create |
-| Capital Chronicles | `capital-chronicles-russia` | to create |
+| Aleph PR | `aleph-russia` | to create; repo [aleph-pr-ru](https://github.com/InfinitumCorp/aleph-pr-ru) ready, host `ru-aleph.infinitumcorporation.ai` |
+| Capital Chronicles | `capital-chronicles-russia` | to create; repo [capital-chronicles-ru](https://github.com/InfinitumCorp/capital-chronicles-ru) ready, host `ru-capital-chronicles.infinitumcorporation.ai` |
 
 `russia-web` is retired once its three sites have moved to their own servers.
+
+### Static-site repos (2026-11-28)
+
+`aleph-pr-ru`, `capital-chronicles-ru`, `infinitum-site-ru` and `infinitum-academy-ru` share one layout: `site.env`
+(source repo, pinned commit, host, SSH name), `scripts/deploy.sh` (fetch and build on the PC, upload only browser
+files, run setup over SSH with retries; `DRY_RUN=1` packages only), `scripts/setup.sh` (nginx, one release per
+commit with 3 kept, HTTP until DNS points at the server, then Let's Encrypt, HSTS and security headers) and
+`scripts/check.sh`. The server needs no GitHub, npm or Node. Packaging was tested for all four (dry run); none is
+deployed yet because their servers do not exist. Products without their own domain use
+`ru-<product>.infinitumcorporation.ai`.
+
+Billing on 2026-11-25: balance -1,097.38 ₽ against a -1,800 ₽ suspension threshold, November spend 17,212.82 ₽
+(about 1,230 ₽ a day). New servers wait for a top-up. Quota on 2026-11-25: 12/30 instances, 24/72 vCPU; public IPs
+8/8 and static IPs 2/2 (increase to 24 each requested that day).
+
 
 Not in Russia:
 - Military: AETHER, >_ARGUS, ODIN° (and ODIN DAEMON, Command Core), E(O)N, Infinitum Defense site, Flower/POLLEN fleet operations.
