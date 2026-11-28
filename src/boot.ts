@@ -4,6 +4,7 @@ import type { Ctx } from "./context.js";
 import { createApp } from "./app.js";
 import { emptyGeoIndex, loadGeoDatasets, type GeoIndex } from "./geo/dat.js";
 import { geoDataDir, readPersistedGeoRouting, resolveGeoEnabled } from "./geo/settings.js";
+import { createCidVerifier, DEFAULT_CID_ISSUER } from "./cid.js";
 
 /**
  * Builds the app from environment variables. Without DATABASE_URL / STRIPE_SECRET_KEY it runs fully local.
@@ -41,13 +42,19 @@ export async function bootFromEnv(opts: { worker?: boolean } = {}) {
     db, pay, geo,
     config: {
       publicUrl: process.env.PUBLIC_URL ?? "http://localhost:3000",
-      returnHosts: (process.env.RETURN_HOSTS ?? "rchtch.app,scalvs.app,cumuluscloud.app,mttrn.app,infinitumcorporation.ai,infinitumcorp.workers.dev")
+      returnHosts: (process.env.RETURN_HOSTS ?? "rchtch.app,cndctr.app,scalvs.app,cumuluscloud.app,mttrn.app,infinitumcorporation.ai,infinitumfabric.app,infinitumveil.app,infinitumveilvpn.app,firmwallet.app,firmnetwork.app,infinitumcorp.workers.dev")
         .split(",").map((h) => h.trim().toLowerCase()).filter(Boolean),
       adminApiKey: adminApiKey.length >= 32 ? adminApiKey : "",
+      cidPartnerKey: (process.env.CID_PARTNER_KEY ?? "").length >= 32 ? process.env.CID_PARTNER_KEY : "",
       licenceSigningKeyPem: process.env.LICENCE_SIGNING_KEY?.replace(/\\n/g, "\n"),
       tokenPayoutsEnabled: process.env.TOKEN_PAYOUTS_ENABLED === "true",
       geoEnabled,
     },
+    // Cumulus ID sign-in for product apps. CUMULUS_ID_ISSUER=off disables it.
+    cid: process.env.CUMULUS_ID_ISSUER === "off" ? undefined : createCidVerifier({
+      issuer: process.env.CUMULUS_ID_ISSUER || DEFAULT_CID_ISSUER,
+      audiences: (process.env.CUMULUS_ID_AUDIENCES ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+    }),
   };
   return { ctx, app: createApp(ctx) };
 }

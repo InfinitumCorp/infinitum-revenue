@@ -13,6 +13,7 @@ import { revenueReport } from "./services/reports.js";
 import { conjureRoutesFromEnv, type ConjureRouteHandler } from "./conjure/conjure.mjs";
 import * as drop from "./services/drop.js";
 import { geoMiddleware } from "./geo/hook.js";
+import { looksLikeJwt } from "./cid.js";
 
 type Env = { Variables: { org: billing.Org } };
 
@@ -37,9 +38,31 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
 
   const bearer = (c: Context) => c.req.header("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
 
+  const sameSecret = (k: string, secret: string | undefined) => {
+    const a = Buffer.from(k), b = Buffer.from(secret ?? "");
+    return a.length === b.length && b.length >= 32 && timingSafeEqual(a, b);
+  };
+  const CID_SUBJECT = /^[A-Za-z0-9_.:@-]{1,200}$/;
+  /** The Cumulus ID the billing hub acts for, when it presents the partner key; null otherwise. */
+  const partnerCid = (c: Context, key: string) => {
+    if (!sameSecret(key, ctx.config.cidPartnerKey)) return null;
+    const sub = c.req.header("x-cumulus-id") ?? "";
+    if (!CID_SUBJECT.test(sub)) fail(400, "bad_cumulus_id", "X-Cumulus-Id header required");
+    return sub;
+  };
+
   const requireOrg = async (c: Context<Env>, next: Next) => {
-    const org = await billing.orgForApiKey(db, bearer(c));
-    if (!org) fail(401, "unauthorized", "Valid API key required");
+    const token = bearer(c);
+    let org = await billing.orgForApiKey(db, token);
+    // The billing hub, acting for one Cumulus ID (server to server, partner key).
+    const sub = org ? null : partnerCid(c, token);
+    if (sub) org = await billing.orgForCid(ctx, { sub });
+    // Product apps may send the signed-in user's Cumulus ID access token instead of an org API key.
+    if (!org && ctx.cid && looksLikeJwt(token)) {
+      const claims = await ctx.cid(token).catch((e) => { console.error(e); return null; });
+      if (claims) org = await billing.orgForCid(ctx, claims);
+    }
+    if (!org) fail(401, "unauthorized", "Valid API key or Cumulus ID token required");
     c.set("org", org!);
     await next();
   };
@@ -170,6 +193,20 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   };
 
   v1.get("/me/entitlements", async (c) => c.json(await billing.entitlements(db, c.get("org"))));
+
+  // The billing hub hands over an org it created for a Cumulus ID before cid_links existed, so the
+  // person keeps one billing org everywhere. Needs the org's own API key AND the partner key.
+  v1.post("/me/cid-link", async (c) => {
+    const sub = partnerCid(c, c.req.header("x-cid-partner-key") ?? "");
+    if (!sub) fail(403, "forbidden", "Partner key required");
+    return c.json(await billing.linkOrgToCid(db, c.get("org"), sub!));
+  });
+
+  v1.post("/me/org", async (c) => {
+    const b = await body(c, z.object({ name: z.string().min(1).max(200).optional(), kind: z.enum(["individual", "business"]).optional() }));
+    const o = await billing.updateOwnOrg(db, c.get("org"), b);
+    return c.json({ id: o.id, name: o.name, kind: o.kind });
+  });
 
   v1.post("/subscriptions/checkout", async (c) => {
     const b = await body(c, z.object({ planId: z.string(), quantity: z.number().int().min(1).max(10000).default(1),
