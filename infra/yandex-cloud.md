@@ -170,15 +170,15 @@ How Russian clients reach their server: by the residency on their Cumulus ID acc
 | Cumulus://Mail | `cumulus-mail-russia` | created 2026-11-12, zone d, internal 10.130.0.32, no public IP yet |
 | Cumulus Vault | `cumulus-vault-russia` | created 2026-11-12, zone a, internal 10.128.0.17, no public IP yet |
 | Cumulus Data Exchange | `cumulus-exchange-russia` | created 2026-11-12, zone e, internal 10.131.0.23, no public IP yet (no Firmament/CDAT ledger until that check clears) |
-| [HRVST] | `hrvst-russia` | to create |
+| [HRVST] | `hrvst-russia` | to create; repo [hrvst-ru](https://github.com/InfinitumCorp/hrvst-ru) ready, host `ru-hrvst.infinitumcorporation.ai`, signs in at Cumulus ID Russia (client `hrvst`: infinitum-nexus#310, then redeploy `ru-id`) |
 | /CNDCTR/ (Architect) | `cndctr-russia` | to create |
 | ei·det·ic | `eidetic-russia` | to create (sanctions check advised before taking clients) |
 | Zerkalo | `zerkalo-russia` | to create (sanctions/export check advised before taking clients) |
 | VEIL</> VPN (site and API) | `veil-russia` | to create (moves ru.infinitumveilvpn.app off russia-web) |
 | Infinitum Corporation site | `infinitum-site-russia` | to create (moves ru.infinitumcorporation.ai off russia-web); repo [infinitum-site-ru](https://github.com/InfinitumCorp/infinitum-site-ru) ready |
 | Infinitum Academy | `academy-russia` | to create; repo [infinitum-academy-ru](https://github.com/InfinitumCorp/infinitum-academy-ru) ready, host `ru-academy.infinitumcorporation.ai` (sanctions/export check advised: irregular-warfare and counter-drone courses) |
-| PRPGND | `prpgnd-russia` | to create |
-| VYRAL London | `vyral-russia` | to create |
+| PRPGND | `prpgnd-russia` | to create; repo [prpgnd-ru](https://github.com/InfinitumCorp/prpgnd-ru) ready, host `ru-prpgnd.infinitumcorporation.ai` |
+| VYRAL London | `vyral-russia` | to create; repo [vyral-london-ru](https://github.com/InfinitumCorp/vyral-london-ru) ready, host `ru-vyral.infinitumcorporation.ai` |
 | Aleph PR | `aleph-russia` | to create; repo [aleph-pr-ru](https://github.com/InfinitumCorp/aleph-pr-ru) ready, host `ru-aleph.infinitumcorporation.ai` |
 | Capital Chronicles | `capital-chronicles-russia` | to create; repo [capital-chronicles-ru](https://github.com/InfinitumCorp/capital-chronicles-ru) ready, host `ru-capital-chronicles.infinitumcorporation.ai` |
 
@@ -193,6 +193,17 @@ commit with 3 kept, HTTP until DNS points at the server, then Let's Encrypt, HST
 `scripts/check.sh`. The server needs no GitHub, npm or Node. Packaging was tested for all four (dry run); none is
 deployed yet because their servers do not exist. Products without their own domain use
 `ru-<product>.infinitumcorporation.ai`.
+
+PRPGND and VYRAL London (`prpgnd-ru`, `vyral-london-ru`) are server-rendered (TanStack Start). Their deploy builds
+Nitro's standalone Node server (`node_server` preset in a temporary copy; the source repos keep their Cloudflare
+Worker build) and runs it as a systemd service on `127.0.0.1:3000` behind nginx. Both were packaged and run from the
+package locally (200, right titles).
+
+`hrvst-ru` runs the [HRVST] Node app (no dependencies) as `hrvst.service` on port 7340 behind nginx. Data is in one
+file, `/var/lib/hrvst/hrvst.json`, copied nightly to `/var/backups/hrvst` (7 kept). Sign-in is at Cumulus ID Russia;
+billing is off and no AI or search keys are allowed. The API token is made on the server and never leaves it. Until
+the certificate exists HTTP answers 503, so no personal data is sent unencrypted. The package was tested locally
+(`/healthz` 200, issuer set, `/v1/board` 401 without a token).
 
 Billing on 2026-11-25: balance -1,097.38 ₽ against a -1,800 ₽ suspension threshold, November spend 17,212.82 ₽
 (about 1,230 ₽ a day). New servers wait for a top-up. Quota on 2026-11-25: 12/30 instances, 24/72 vCPU; public IPs
