@@ -171,9 +171,9 @@ How Russian clients reach their server: by the residency on their Cumulus ID acc
 | Cumulus Vault | `cumulus-vault-russia` | created 2026-11-12, zone a, internal 10.128.0.17, no public IP yet |
 | Cumulus Data Exchange | `cumulus-exchange-russia` | created 2026-11-12, zone e, internal 10.131.0.23, no public IP yet (no Firmament/CDAT ledger until that check clears) |
 | [HRVST] | `hrvst-russia` | to create; repo [hrvst-ru](https://github.com/InfinitumCorp/hrvst-ru) ready, host `ru-hrvst.infinitumcorporation.ai`, signs in at Cumulus ID Russia (client `hrvst`: infinitum-nexus#310, then redeploy `ru-id`) |
-| /CNDCTR/ (Architect) | `cndctr-russia` | to create |
-| ei·det·ic | `eidetic-russia` | to create (sanctions check advised before taking clients) |
-| Zerkalo | `zerkalo-russia` | to create (sanctions/export check advised before taking clients) |
+| /CNDCTR/ (Architect) | `cndctr-russia` | on hold: it calls Claude (`ANTHROPIC_API_KEY`), which the no-Claude-in-Russia rule forbids |
+| ei·det·ic | `eidetic-russia` | on hold (review 2026-11-28): facial recognition needs a Russian biometric-law and US export check, and the repo holds the E(O)N package `packages/eon-rf-defense` |
+| Zerkalo | `zerkalo-russia` | on hold (review 2026-11-28): William to decide whether it is non-military; it is a command-line tool with no sign-in, and falls back to Claude without a local model |
 | VEIL</> VPN (site and API) | `veil-russia` | to create (moves ru.infinitumveilvpn.app off russia-web); repo [veil-ru](https://github.com/InfinitumCorp/veil-ru) ready: site `ru.infinitumveilvpn.app`, control API `ru-api.infinitumveilvpn.app` on SQLite, node list empty until the Russian nodes are moved to it |
 | Infinitum Corporation site | `infinitum-site-russia` | to create (moves ru.infinitumcorporation.ai off russia-web); repo [infinitum-site-ru](https://github.com/InfinitumCorp/infinitum-site-ru) ready |
 | Infinitum Academy | `academy-russia` | to create; repo [infinitum-academy-ru](https://github.com/InfinitumCorp/infinitum-academy-ru) ready, host `ru-academy.infinitumcorporation.ai` (sanctions/export check advised: irregular-warfare and counter-drone courses) |
@@ -217,6 +217,26 @@ infinitum-academy-ru, prpgnd-ru, vyral-london-ru, aleph-pr-ru, capital-chronicle
 boot disk to `daily-data-servers`, allows SSH from the PC's current IP, and prints the SSH entries and DNS records.
 It only prints commands unless `APPLY=1`; `STATIC=1` reserves static IPs. It needs `yc init` (William's sign-in) on
 the PC. Two blocks remain: the balance (new servers wait for a top-up) and the public-IP quota (8/8).
+
+Reviews on 2026-11-28 (read-only, at main):
+- **Zerkalo** (`a2464f6`): Python command-line tool, local files, no sign-in, no server. Without `ZERKALO_OPEN_WEIGHTS_URL`
+  it falls back to Claude (`llm.py:328`). Its README credits "Reflexive Control, Moscow" and it rehearses persuasion
+  campaigns. Held until William decides it is not military. If it goes ahead: a web server with Cumulus ID Russia
+  sign-in, a local model (Ollama) with no Claude fallback, and the `anthropic` dependency removed.
+- **ei·det·ic** (`51baab7`): Hono API on Postgres with biometric template files, Cumulus ID sign-in with a configurable
+  issuer. Held for a biometric-law and export check, and because it carries the E(O)N package `packages/eon-rf-defense`.
+  If cleared, the -ru copy also needs Amplitude made switchable (`packages/analytics/src/index.ts:13,22`), the Stripe
+  billing panel turned off, the API bundled, and `DEMO_MODE=false`.
+- **Cumulus://Mail** (`apps/cumulus-mail`): the Node server keeps everything in files under `MAIL_DATA_DIR` and signs in
+  at `CUMULUS_ID_ISSUER` (client `cumulus-mail`). It cannot send or receive outside mail on its own: inbound is
+  Cloudflare Email Routing and outbound is Cloudflare Email Sending, both Worker-only. A Russia copy needs code: an
+  inbound adapter (Postfix on 25), an outbound sender (a Russian relay on 587, since Yandex blocks 25 by default),
+  SPF/DKIM/DMARC, billing turned off (it calls the revenue Worker), and a Russia mail domain matching `ru-id`.
+- **Cumulus Data Exchange**: `apps/data-exchange` is a 142-line file-store API with no sign-in, and it makes a new
+  ledger signer on every start. The real console is InfinitumCorp/cumulus-exchange (Postgres, Keycloak, SeaweedFS).
+  Pick the base first, then add Cumulus ID Russia sign-in.
+- **Cumulus Vault** (InfinitumCorp/cumulus-vault): a Python command-line tool for the user's own computer, with no server
+  to host. `cumulus-vault-russia` has nothing to run until a hosted Vault exists.
 
 Billing on 2026-11-25: balance -1,097.38 ₽ against a -1,800 ₽ suspension threshold, November spend 17,212.82 ₽
 (about 1,230 ₽ a day). New servers wait for a top-up. Quota on 2026-11-25: 12/30 instances, 24/72 vCPU; public IPs
