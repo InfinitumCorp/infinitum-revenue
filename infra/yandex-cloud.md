@@ -107,6 +107,14 @@ Public access (since 2026-11-11):
 - Checked from outside: `/healthz` 200, `/` 303 to `/login`, `/login` 200 with "Sign in with Cumulus ID" and "Create a Cumulus ID", `/api/status` 401 without a session, HTTP 301 to HTTPS. Preview `/` returns 400 "bad path" from Conjure itself (it only serves deliverable paths).
 - Cumulus ID: id.cumuluscloud.app loads from this server (200, ~0.3 s), so no mirror is needed from the data centre. Consumer ISPs in Russia were not tested. Sign-in was rejected ("didn't come from an Infinitum product") because the `conjure` client accepted only loopback redirects. Fixed in InfinitumCorp/infinitum-nexus#130 (adds this origin), merged 2026-11-11 with #131 (main's typecheck fix). id.cumuluscloud.app (Worker `cumulus-id`) deployed from main `6bc07f8` on 2026-11-11, version `be96d455` (previous `61335397`, for rollback). Checked after deploy: Conjure Russia's `/auth/cid/start` → authorize 302 (accepted), a lookalike origin 400, scalvs and fabric still 302, OIDC discovery and `/api/auth/providers` 200.
 
+## 1MIND Russia (on `conjure-russia`, since 2026-11-12)
+
+- https://1mind-ru.infinitumcorporation.ai (app, 127.0.0.1:4400) and https://1mind-ru-preview.infinitumcorporation.ai (Conjure deliverables, :4401, GET only). Both are DNS-only (grey-cloud) A records to 51.250.92.75, so they load in Russia without a VPN.
+- Deployed from InfinitumCorp/1mind `deploy/russia` (merged as InfinitumCorp/1mind#8) with `sudo bash deploy/russia/install.sh <branch>`: user `onemind`, code `/opt/1mind`, env `/etc/1mind/env` (640 root:onemind; holds the cookie secret and `CID_OWNERS`), sandboxed systemd unit `1mind`, nginx site `/etc/nginx/sites-enabled/1mind` with rate limits on `/auth/` and the API. The Let's Encrypt certificate covers both hosts until 2027-02-09 and renews with the existing reload-nginx hook. Conjure inside 1MIND runs on its mock (no Anthropic key on this server).
+- Sign-in: Cumulus ID client `1mind` now allows this origin (InfinitumCorp/infinitum-nexus#135). id.cumuluscloud.app (Worker `cumulus-id`) was deployed from nexus `994826c` on 2026-11-12, version `f0b398f3` (previous `d2b8e9eb`, which already had #133, kept for rollback). Main's later #136 (lbrnth-openclaw) was not part of this deploy. Checked after deploy: 1mind-ru authorize 302, a lookalike origin 400, 1MIND loopback and conjure-ru still 302, OIDC discovery and `/api/auth/providers` 200, and 1MIND's own `/auth/cid/start` → issuer 302.
+- Checked 2026-11-12: `/login` 200 from russia-web (inside Russia) and from outside; HSTS and noindex present; plain http → 301; API 401 without a session.
+- To do: GitHub sign-in for the service user (`sudo -u onemind -H gh auth login`, then `systemctl restart 1mind`). The server has no Go, Rust or Java, so 1MIND builds of those repos fail there. A scanner (159.195.83.162) was probing this server for `.env` files and hammering `/login`; nginx rate-limited it, and fail2ban is not set up.
+
 ## Russia codebases (since 2026-11-11)
 
 Each Russia deployment has its own public repo holding what differs for Russia (setup, TLS, backups, checks). The app code stays in the main repo, pinned by version or commit. No secrets in either: they are generated on the servers.
@@ -115,7 +123,7 @@ Each Russia deployment has its own public repo holding what differs for Russia (
 |---|---|---|
 | [InfinitumCorp/fabric-ru](https://github.com/InfinitumCorp/fabric-ru) | fabric-russia | Synapse + Postgres compose, the closed/no-federation settings, `setup-server.sh`, `setup-tls.sh`, `setup-backups.sh`, `check.sh` |
 | [InfinitumCorp/conjure-ru](https://github.com/InfinitumCorp/conjure-ru) | conjure-russia | `setup.sh` (pinned Conjure SHA, systemd, nginx, TLS; never Anthropic) and `check.sh` |
-| [InfinitumCorp/scalvs-ru](https://github.com/InfinitumCorp/scalvs-ru) | russia-web | The scalvs.app Russia mirror (existing) |
+| [InfinitumCorp/scalvs-ru](https://github.com/InfinitumCorp/scalvs-ru) | scalvs-russia (moving from russia-web) | The scalvs.app Russia mirror, `setup-server.sh`, `check.sh` |
 
 - Verified 2026-11-11: fabric-ru's setup produces the live config from scratch (Postgres, client-only listener, closed, no federation) and is safe to re-run. conjure-ru's setup re-ran end to end on conjure-russia (same release, HTTPS kept). Both `check.sh` scripts pass against the live servers.
 - CI per repo: shellcheck on push/PR. The live checks run only on manual dispatch, so no scheduled minutes are used.
@@ -260,6 +268,21 @@ All five servers made on 2026-11-12: standard-v3 2 vCPU 100%, 4 GB, 20 GB networ
 SSH admin IPs: `infinitum-product-sg` allows port 22 from both of William's IPs, 89.105.195.157 and 89.105.195.154 (the .154 rule `ssh-admin-alt` added 2026-11-12). SSH from the PC to Russia is flaky at times ("timed out during banner exchange" while the server is idle); retrying works.
 
 Cost: about 3,200 ₽ per server per month with a 20 GB disk and a static IP, so about 51,000 ₽ a month for the 16 new ones, on top of the current servers.
+
+## Connections from Russia go to the Russia servers
+
+- Each product's main hostname has a Cloudflare Single Redirect rule: `ip.src.country eq "RU"` → 302 to the product's `ru.` name, same path and query. `infra/russia/geo-route.sh` writes them (dry run by default; `APPLY=1` asks for a token with Zone → Dynamic Redirect → Edit and keeps any other redirect rules). Today: infinitumcorporation.ai and infinitumveilvpn.app. scalvs.app is held (see open items).
+- The `ru.` names are DNS-only, so after that first request everything (pages, assets, the sign-in return) comes straight from the Yandex server, not through Cloudflare.
+- `/api/` and `/.well-known/` are not redirected: a redirect would break POSTs and webhooks.
+- Already Russia-side, no rule needed: conjure.infinitumcorporation.ai forwards to conjure-russia, and lbrnth.cumuluscloud.app is Russia-only. Fabric is excluded: its Russia homeserver is a separate closed server with its own accounts.
+- A new product joins by getting its own Russia server and a line in `ROUTES` in geo-route.sh.
+
+Open items:
+
+- **Sign-in from Russia.** `ru.id.cumuluscloud.app` is the Cumulus ID mirror (InfinitumCorp/infinitum-nexus `apps/spectre/mirror`, a stateless relay the Worker already trusts through `SPECTRE_EXTRA_ORIGINS`). Today it runs on Google Cloud Run in Finland. `infra/russia/cumulus-id-server.sh` runs the same relay (pinned commit, checksum-verified) on its own server `cumulus-id-russia` behind nginx + Let's Encrypt; then move the `ru.id` DNS record (DNS only) from Cloud Run to that server's IP and re-run the script for HTTPS. No Cumulus ID change is needed. Accounts and data stay where they are (the Worker); the visitor's connection ends in Russia.
+- The Russia site copies sign in through `ru.id.cumuluscloud.app` (scalvs-ru rewrites `data-issuer` on deploy). The `ru.` origins are on the Cumulus ID client allow-list: ru.scalvs.app already; ru.infinitumcorporation.ai and ru.infinitumveilvpn.app on infinitum-nexus branch `cid-russia-origins` (needs a cumulus-id Worker deploy after merge).
+- **ru.scalvs.app runs in demo mode** (the API is not mirrored). So scalvs.app is commented out of `ROUTES` (decided 2026-11-12) until the API runs on scalvs-russia; Russian visitors keep using scalvs.app through Cloudflare until then.
+- Visitors on a VPN or proxy are routed by their exit IP, not where they are.
 
 ## Using the servers for builds
 
