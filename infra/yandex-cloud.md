@@ -212,6 +212,12 @@ abroad), and `/admin/` is not reachable from outside. A nightly timer closes the
 database. Its node list starts empty. Moving `infinitum-product-1/2/3` from the global API to this one changes live
 VPN servers and is a separate step. Package and API were tested locally (pool close, sign-in issuer, 401s).
 
+`infra/russia/provision.sh` creates the servers for every ready repo (hrvst-ru, veil-ru, infinitum-site-ru,
+infinitum-academy-ru, prpgnd-ru, vyral-london-ru, aleph-pr-ru, capital-chronicles-ru) in the standard shape, adds each
+boot disk to `daily-data-servers`, allows SSH from the PC's current IP, and prints the SSH entries and DNS records.
+It only prints commands unless `APPLY=1`; `STATIC=1` reserves static IPs. It needs `yc init` (William's sign-in) on
+the PC. Two blocks remain: the balance (new servers wait for a top-up) and the public-IP quota (8/8).
+
 Billing on 2026-11-25: balance -1,097.38 ₽ against a -1,800 ₽ suspension threshold, November spend 17,212.82 ₽
 (about 1,230 ₽ a day). New servers wait for a top-up. Quota on 2026-11-25: 12/30 instances, 24/72 vCPU; public IPs
 8/8 and static IPs 2/2 (increase to 24 each requested that day).
