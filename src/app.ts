@@ -12,13 +12,18 @@ import * as market from "./services/marketplace.js";
 import * as contracts from "./services/contracts.js";
 import { handlePaymentEvent } from "./services/webhooks.js";
 import { revenueReport } from "./services/reports.js";
+import { conjureRoutesFromEnv, type ConjureRouteHandler } from "./conjure/conjure.mjs";
+import * as drop from "./services/drop.js";
+import { looksLikeJwt } from "./cid.js";
 
 type Env = { Variables: { org: billing.Org } };
 
 const kind = z.enum(["individual", "business", "government", "military"]);
 const product = z.enum(PRODUCTS);
 
-export function createApp(ctx: Ctx) {
+export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}) {
+  // @conjure: live Conjure forecasts for an org (CONJURE_URL + CONJURE_PRODUCT_KEY).
+  const conjure = opts.conjure ?? conjureRoutesFromEnv(globalThis.process?.env ?? {}, { prefix: "/v1/conjure", source: "revenue" });
   const app = new Hono<Env>();
   const { db } = ctx;
 
@@ -34,9 +39,31 @@ export function createApp(ctx: Ctx) {
 
   const bearer = (c: Context) => c.req.header("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
 
+  const sameSecret = (k: string, secret: string | undefined) => {
+    const a = Buffer.from(k), b = Buffer.from(secret ?? "");
+    return a.length === b.length && b.length >= 32 && timingSafeEqual(a, b);
+  };
+  const CID_SUBJECT = /^[A-Za-z0-9_.:@-]{1,200}$/;
+  /** The Cumulus ID the billing hub acts for, when it presents the partner key; null otherwise. */
+  const partnerCid = (c: Context, key: string) => {
+    if (!sameSecret(key, ctx.config.cidPartnerKey)) return null;
+    const sub = c.req.header("x-cumulus-id") ?? "";
+    if (!CID_SUBJECT.test(sub)) fail(400, "bad_cumulus_id", "X-Cumulus-Id header required");
+    return sub;
+  };
+
   const requireOrg = async (c: Context<Env>, next: Next) => {
-    const org = await billing.orgForApiKey(db, bearer(c));
-    if (!org) fail(401, "unauthorized", "Valid API key required");
+    const token = bearer(c);
+    let org = await billing.orgForApiKey(db, token);
+    // The billing hub, acting for one Cumulus ID (server to server, partner key).
+    const sub = org ? null : partnerCid(c, token);
+    if (sub) org = await billing.orgForCid(ctx, { sub });
+    // Product apps may send the signed-in user's Cumulus ID access token instead of an org API key.
+    if (!org && ctx.cid && looksLikeJwt(token)) {
+      const claims = await ctx.cid(token).catch((e) => { console.error(e); return null; });
+      if (claims) org = await billing.orgForCid(ctx, claims);
+    }
+    if (!org) fail(401, "unauthorized", "Valid API key or Cumulus ID token required");
     c.set("org", org!);
     await next();
   };
@@ -114,6 +141,16 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json(await contracts.verifyLicence(ctx, b.token));
   });
 
+  // Genesis Drop (public, no API key): infinitumcorporation.ai/drop reads the roster and registers Solana wallets.
+  app.get("/v1/drop", async (c) => c.json(await drop.dropStatus(db)));
+  app.get("/v1/drop/wallets/:wallet", async (c) => c.json(await drop.lookup(db, c.req.param("wallet"))));
+  app.post("/v1/drop/registrations", async (c) => {
+    const b = await body(c, z.object({ wallet: z.string().min(32).max(44), picks: z.array(z.enum(drop.TICKERS)).min(1).max(drop.TICKERS.length) }));
+    const ip = c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+    const r = await drop.register(ctx, { ...b, ip });
+    return c.json(r, r.created ? 201 : 200);
+  });
+
   // ------------------------------------------------------------ operator (admin key) — registered before /v1 so org auth does not intercept it
   const admin = new Hono();
   admin.use("*", requireAdmin);
@@ -159,7 +196,31 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   const v1 = new Hono<Env>();
   v1.use("*", requireOrg);
 
+  // @conjure: POST /v1/conjure { text, context?, source? }, then GET /v1/conjure/<ticket> to follow it.
+  // Military organisations are excluded until a person approves Conjure for MIL editions.
+  v1.all("/conjure/*", async (c) => conjureFor(c));
+  v1.post("/conjure", async (c) => conjureFor(c));
+  const conjureFor = async (c: Context<Env>) => {
+    const org = c.get("org");
+    if (org.kind === "military") fail(403, "not_available", "Conjure isn't available for military organisations yet");
+    return (await conjure(c.req.raw, { user: org.id })) ?? fail(404, "not_found", "Not found");
+  };
+
   v1.get("/me/entitlements", async (c) => c.json(await billing.entitlements(db, c.get("org"))));
+
+  // The billing hub hands over an org it created for a Cumulus ID before cid_links existed, so the
+  // person keeps one billing org everywhere. Needs the org's own API key AND the partner key.
+  v1.post("/me/cid-link", async (c) => {
+    const sub = partnerCid(c, c.req.header("x-cid-partner-key") ?? "");
+    if (!sub) fail(403, "forbidden", "Partner key required");
+    return c.json(await billing.linkOrgToCid(db, c.get("org"), sub!));
+  });
+
+  v1.post("/me/org", async (c) => {
+    const b = await body(c, z.object({ name: z.string().min(1).max(200).optional(), kind: z.enum(["individual", "business"]).optional() }));
+    const o = await billing.updateOwnOrg(db, c.get("org"), b);
+    return c.json({ id: o.id, name: o.name, kind: o.kind });
+  });
 
   v1.post("/subscriptions/checkout", async (c) => {
     const b = await body(c, z.object({ planId: z.string(), quantity: z.number().int().min(1).max(10000).default(1),

@@ -73,7 +73,7 @@ export interface MarketplaceTerms {
 export const PRODUCTS = [
   "scalvs", "cndctr", "spectre", "metatron", "fabric", "cumulus", "eidetic", "hrvst",
   "veil", "throne", "eon", "orbis", "pollen", "flower", "slug", "daemon",
-  "firmament", "firm_wallet", "services", "odin", "academy",
+  "firmament", "firm_wallet", "services", "odin", "academy", "conjure",
 ] as const;
 export type ProductId = (typeof PRODUCTS)[number];
 
@@ -109,6 +109,7 @@ export const METERS: Meter[] = [
   { id: "eidetic_verified_search", product: "eidetic", unit: "authorised search", unitPriceCents: 50 },
   { id: "firmament_attestation", product: "firmament", unit: "attestation", unitPriceCents: 0.1 },
   { id: "fabric_business_minutes", product: "fabric", unit: "PSTN/bridge minute", unitPriceCents: 1 },
+  { id: "conjure_build", product: "conjure", unit: "verified build", unitPriceCents: 50 },
 ];
 
 export const PLANS: Plan[] = [
@@ -172,6 +173,16 @@ export const PLANS: Plan[] = [
   { id: "slug_raas", product: "slug", name: "SLUG Robotics-as-a-Service", channel: "sales_assisted", priceCents: 180000, interval: "month", perSeat: true, features: ["unit_lease", "maintenance", "battery_swap"], allowedKinds: ORGS_ONLY },
   { id: "throne_book_lease", product: "throne", name: "#THRONE Book 24-month lease", channel: "self_serve", priceCents: 9900, interval: "month", allowedKinds: ALL_CIVIL },
 
+  // Conjure — intent to a working, verified deliverable (PROPOSED tiers, 12 Nov 2026)
+  { id: "conjure_free", product: "conjure", name: "Conjure Free", channel: "self_serve", priceCents: 0, interval: "month", included: { conjure_build: 5 }, allowedKinds: ALL_CIVIL },
+  { id: "conjure_pro", product: "conjure", name: "Conjure Pro", channel: "self_serve", priceCents: 2000, interval: "month", included: { conjure_build: 100 }, overage: true, trialDays: 7, allowedKinds: ALL_CIVIL },
+  { id: "conjure_team", product: "conjure", name: "Conjure Team", channel: "self_serve", priceCents: 4000, interval: "month", perSeat: true, included: { conjure_build: 300 }, overage: true, features: ["shared_workspace", "sso"], allowedKinds: ORGS_ONLY },
+
+
+  // VEIL VPN — free with privacy-safe ads; Premium removes ads (PROPOSED, 12 Nov 2026)
+  { id: "veil_free", product: "veil", name: "VEIL Free", channel: "self_serve", priceCents: 0, interval: "month", allowedKinds: ALL_CIVIL },
+  { id: "veil_premium", product: "veil", name: "VEIL Premium", channel: "self_serve", priceCents: 499, interval: "month", features: ["no_ads", "all_regions", "priority_speed"], allowedKinds: ALL_CIVIL },
+
   // Academy — training & certification
   { id: "academy_membership", product: "academy", name: "Infinitum Academy membership", channel: "self_serve", priceCents: 2900, interval: "month", allowedKinds: ALL_CIVIL },
 
@@ -196,11 +207,13 @@ export const HARDWARE: HardwareSku[] = [
   { id: "daemon_zenith_service", product: "daemon", name: "DAEMON ZENITH coverage service", priceCents: 0, depositRatio: 0, channel: "contract" },
 ];
 
+// 85% of net licence revenue to the contributor on every marketplace, as published on
+// infinitumcorporation.ai and in infinitum-nexus packages/data-exchange (SHARE = 0.85).
 export const MARKETPLACES: MarketplaceTerms[] = [
-  { product: "fabric", contributorShareBps: 7000, missionFeeBps: 0, holdDays: 14 }, // 70% to users, as published
-  { product: "hrvst", contributorShareBps: 7000, missionFeeBps: 2000, holdDays: 14 },
-  { product: "cumulus", contributorShareBps: 8000, missionFeeBps: 1500, holdDays: 14 },
-  { product: "scalvs", contributorShareBps: 8000, missionFeeBps: 0, holdDays: 7 }, // agent template marketplace
+  { product: "fabric", contributorShareBps: 8500, missionFeeBps: 0, holdDays: 14 },
+  { product: "hrvst", contributorShareBps: 8500, missionFeeBps: 2000, holdDays: 14 },
+  { product: "cumulus", contributorShareBps: 8500, missionFeeBps: 1500, holdDays: 14 },
+  { product: "scalvs", contributorShareBps: 8500, missionFeeBps: 0, holdDays: 7 }, // agent template marketplace
 ];
 
 export const CREDIT_PACKS = [
@@ -215,6 +228,139 @@ export const getPlan = (id: string) => PLANS.find((p) => p.id === id);
 export const getMeter = (id: string) => METERS.find((m) => m.id === id);
 export const getSku = (id: string) => HARDWARE.find((h) => h.id === id);
 export const getMarketplace = (product: string) => MARKETPLACES.find((m) => m.product === product);
+
+/**
+ * A company that buys consented observations. `prospective` means they fit the
+ * marketplace and are the account to approach. It is not a signed contract,
+ * and it does not create an org, a balance, or a licence.
+ */
+export interface AnchorBuyer {
+  id: string;
+  name: string;
+  site: string;
+  /** Public page or inbox the company publishes. Not a private person. */
+  contact: string;
+  products: ProductId[];
+  /** Place classes these buyers ask for. A restricted class can still be licensed when the owner opts in; these buyers do not ask for one. */
+  placeClasses: Array<"street" | "retail" | "field" | "public_building">;
+  purposes: string[];
+  status: "prospective";
+}
+
+export const ANCHOR_BUYERS: AnchorBuyer[] = [
+  {
+    id: "premise",
+    name: "Premise",
+    site: "https://premise.com",
+    contact: "https://premise.com/get-in-touch/",
+    products: ["hrvst", "cumulus"],
+    placeClasses: ["retail", "street", "public_building", "field"],
+    purposes: ["retail_shelf_audit", "public_place_inspection"],
+    status: "prospective",
+  },
+  {
+    id: "field-agent",
+    name: "StoreSight (Field Agent)",
+    site: "https://storesight.com",
+    contact: "https://storesight.com/contact",
+    products: ["hrvst"],
+    placeClasses: ["retail"],
+    purposes: ["price_check", "display_check", "on_shelf_availability"],
+    status: "prospective",
+  },
+  {
+    id: "roamler",
+    name: "Roamler",
+    site: "https://www.roamler.com",
+    contact: "https://www.roamler.com/clients/company/contact/",
+    products: ["hrvst", "cumulus"],
+    placeClasses: ["retail"],
+    purposes: ["fmcg_shelf_execution"],
+    status: "prospective",
+  },
+  {
+    id: "bemyeye",
+    name: "BeMyEye",
+    site: "https://www.bemyeye.com",
+    contact: "mailto:sales@bemyeye.com",
+    products: ["hrvst"],
+    placeClasses: ["retail", "street"],
+    purposes: ["retail_audit", "street_observation"],
+    status: "prospective",
+  },
+  {
+    id: "nielseniq",
+    name: "NielsenIQ",
+    site: "https://nielseniq.com",
+    contact: "https://nielseniq.com/global/en/about-us/contact-us/",
+    products: ["hrvst", "cumulus"],
+    placeClasses: ["retail"],
+    purposes: ["retail_measurement"],
+    status: "prospective",
+  },
+];
+
+export const getAnchorBuyer = (id: string) => ANCHOR_BUYERS.find((b) => b.id === id);
+
+/**
+ * A company that licenses opted-in web traffic. Prospective only.
+ * VEIL</> VPN is not a source: it does not sell browsing history.
+ * A packet is aggregated (site host and referral, no query string) and only exists after opt-in.
+ */
+export interface TrafficBuyer {
+  id: string;
+  name: string;
+  site: string;
+  /** Public page the company publishes. Not a private person. */
+  contact: string;
+  products: ProductId[];
+  purposes: string[];
+  status: "prospective";
+}
+
+export const TRAFFIC_BUYERS: TrafficBuyer[] = [
+  {
+    id: "similarweb",
+    name: "Similarweb",
+    site: "https://www.similarweb.com",
+    contact: "https://www.similarweb.com/corp/contact-us/",
+    products: ["cumulus"],
+    purposes: ["opt_in_site_traffic", "aggregated_referral"],
+    status: "prospective",
+  },
+  {
+    id: "comscore",
+    name: "Comscore",
+    site: "https://www.comscore.com",
+    contact: "https://www.comscore.com/About/Privacy/Partners",
+    products: ["cumulus"],
+    purposes: ["opt_in_audience_measurement"],
+    status: "prospective",
+  },
+  {
+    id: "nielsen",
+    name: "Nielsen",
+    site: "https://www.nielsen.com",
+    contact: "https://www.nielsen.com/contact-us/",
+    products: ["cumulus"],
+    purposes: ["opt_in_digital_audience"],
+    status: "prospective",
+  },
+  {
+    id: "ipsos",
+    name: "Ipsos",
+    site: "https://www.ipsos.com",
+    contact: "https://iris.ipsos.com/contact/",
+    products: ["cumulus"],
+    purposes: ["opt_in_audience_measurement"],
+    status: "prospective",
+  },
+];
+
+export const getTrafficBuyer = (id: string) => TRAFFIC_BUYERS.find((b) => b.id === id);
+
+
+
 export const freePlanFor = (product: ProductId) =>
   PLANS.find((p) => p.product === product && p.priceCents === 0 && p.channel === "self_serve" && !p.overage);
 
