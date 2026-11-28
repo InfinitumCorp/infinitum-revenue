@@ -174,7 +174,7 @@ How Russian clients reach their server: by the residency on their Cumulus ID acc
 | /CNDCTR/ (Architect) | `cndctr-russia` | to create |
 | ei·det·ic | `eidetic-russia` | to create (sanctions check advised before taking clients) |
 | Zerkalo | `zerkalo-russia` | to create (sanctions/export check advised before taking clients) |
-| VEIL</> VPN (site and API) | `veil-russia` | to create (moves ru.infinitumveilvpn.app off russia-web) |
+| VEIL</> VPN (site and API) | `veil-russia` | to create (moves ru.infinitumveilvpn.app off russia-web); repo [veil-ru](https://github.com/InfinitumCorp/veil-ru) ready: site `ru.infinitumveilvpn.app`, control API `ru-api.infinitumveilvpn.app` on SQLite, node list empty until the Russian nodes are moved to it |
 | Infinitum Corporation site | `infinitum-site-russia` | to create (moves ru.infinitumcorporation.ai off russia-web); repo [infinitum-site-ru](https://github.com/InfinitumCorp/infinitum-site-ru) ready |
 | Infinitum Academy | `academy-russia` | to create; repo [infinitum-academy-ru](https://github.com/InfinitumCorp/infinitum-academy-ru) ready, host `ru-academy.infinitumcorporation.ai` (sanctions/export check advised: irregular-warfare and counter-drone courses) |
 | PRPGND | `prpgnd-russia` | to create; repo [prpgnd-ru](https://github.com/InfinitumCorp/prpgnd-ru) ready, host `ru-prpgnd.infinitumcorporation.ai` |
@@ -204,6 +204,13 @@ file, `/var/lib/hrvst/hrvst.json`, copied nightly to `/var/backups/hrvst` (7 kep
 billing is off and no AI or search keys are allowed. The API token is made on the server and never leaves it. Until
 the certificate exists HTTP answers 503, so no personal data is sent unencrypted. The package was tested locally
 (`/healthz` 200, issuer set, `/v1/board` 401 without a token).
+
+`veil-ru` puts VEIL</> VPN's site and its control API on `veil-russia`. The control API is veil-vpn's own
+`control/server.js` (Node 24, `node:sqlite`), on loopback only, so Russian users' sessions, wallets and payouts stay
+in `/var/lib/veil-control/veil.db`. Sign-in is at Cumulus ID Russia, Premium checks are off (the billing hub is
+abroad), and `/admin/` is not reachable from outside. A nightly timer closes the reward pool and backs up the
+database. Its node list starts empty. Moving `infinitum-product-1/2/3` from the global API to this one changes live
+VPN servers and is a separate step. Package and API were tested locally (pool close, sign-in issuer, 401s).
 
 Billing on 2026-11-25: balance -1,097.38 ₽ against a -1,800 ₽ suspension threshold, November spend 17,212.82 ₽
 (about 1,230 ₽ a day). New servers wait for a top-up. Quota on 2026-11-25: 12/30 instances, 24/72 vCPU; public IPs
