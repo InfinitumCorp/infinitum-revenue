@@ -173,7 +173,7 @@ How Russian clients reach their server: by the residency on their Cumulus ID acc
 | [HRVST] | `hrvst-russia` | to create; repo [hrvst-ru](https://github.com/InfinitumCorp/hrvst-ru) ready, host `ru-hrvst.infinitumcorporation.ai`, signs in at Cumulus ID Russia (client `hrvst`: infinitum-nexus#310, then redeploy `ru-id`) |
 | /CNDCTR/ (Architect) | `cndctr-russia` | on hold: it calls Claude (`ANTHROPIC_API_KEY`), which the no-Claude-in-Russia rule forbids |
 | ei·det·ic | `eidetic-russia` | on hold (review 2026-11-28): facial recognition needs a Russian biometric-law and US export check, and the repo holds the E(O)N package `packages/eon-rf-defense` |
-| Zerkalo | `zerkalo-russia` | on hold (review 2026-11-28): William to decide whether it is non-military; it is a command-line tool with no sign-in, and falls back to Claude without a local model |
+| Zerkalo | `zerkalo-russia` | to create (4 vCPU / 8 GB / 30 GB); repo [zerkalo-ru](https://github.com/InfinitumCorp/zerkalo-ru) ready, host `ru-zerkalo.infinitumcorporation.ai`, client `zerkalo` in infinitum-nexus#310. William confirmed it is non-military on 2026-11-28 |
 | VEIL</> VPN (site and API) | `veil-russia` | to create (moves ru.infinitumveilvpn.app off russia-web); repo [veil-ru](https://github.com/InfinitumCorp/veil-ru) ready: site `ru.infinitumveilvpn.app`, control API `ru-api.infinitumveilvpn.app` on SQLite, node list empty until the Russian nodes are moved to it |
 | Infinitum Corporation site | `infinitum-site-russia` | to create (moves ru.infinitumcorporation.ai off russia-web); repo [infinitum-site-ru](https://github.com/InfinitumCorp/infinitum-site-ru) ready |
 | Infinitum Academy | `academy-russia` | to create; repo [infinitum-academy-ru](https://github.com/InfinitumCorp/infinitum-academy-ru) ready, host `ru-academy.infinitumcorporation.ai` (sanctions/export check advised: irregular-warfare and counter-drone courses) |
@@ -213,13 +213,13 @@ database. Its node list starts empty. Moving `infinitum-product-1/2/3` from the 
 VPN servers and is a separate step. Package and API were tested locally (pool close, sign-in issuer, 401s).
 
 `infra/russia/provision.sh` creates the servers for every ready repo (hrvst-ru, veil-ru, infinitum-site-ru,
-infinitum-academy-ru, prpgnd-ru, vyral-london-ru, aleph-pr-ru, capital-chronicles-ru) in the standard shape, adds each
+infinitum-academy-ru, prpgnd-ru, vyral-london-ru, aleph-pr-ru, capital-chronicles-ru, zerkalo-ru) in the standard shape (zerkalo-russia is larger, for its model), adds each
 boot disk to `daily-data-servers`, allows SSH from the PC's current IP, and prints the SSH entries and DNS records.
 It only prints commands unless `APPLY=1`; `STATIC=1` reserves static IPs. It needs `yc init` (William's sign-in) on
 the PC. Two blocks remain: the balance (new servers wait for a top-up) and the public-IP quota (8/8).
 
 Reviews on 2026-11-28 (read-only, at main):
-- **Zerkalo** (`a2464f6`): Python command-line tool, local files, no sign-in, no server. Without `ZERKALO_OPEN_WEIGHTS_URL`
+- **Zerkalo** (`a2464f6`; William cleared it as non-military on 2026-11-28 and it is built as `zerkalo-ru`: a web service with Cumulus ID Russia sign-in and llama.cpp + Qwen3-4B on the server, with no anthropic SDK, and it refuses to start with a Claude key). The original review: Python command-line tool, local files, no sign-in, no server. Without `ZERKALO_OPEN_WEIGHTS_URL`
   it falls back to Claude (`llm.py:328`). Its README credits "Reflexive Control, Moscow" and it rehearses persuasion
   campaigns. Held until William decides it is not military. If it goes ahead: a web server with Cumulus ID Russia
   sign-in, a local model (Ollama) with no Claude fallback, and the `anthropic` dependency removed.

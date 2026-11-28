@@ -20,7 +20,7 @@ KEY=${SSH_PUBKEY:-$HOME/.ssh/yandex_infinitum.pub}
 APPLY=${APPLY:-0}
 STATIC=${STATIC:-0}
 
-# product label | server name | zone | DNS names (comma-separated) | repo
+# product label | server name | zone | DNS names (comma-separated) | repo | optional vCPU/GB RAM/GB disk
 SERVERS=(
   "hrvst|hrvst-russia|ru-central1-a|ru-hrvst.infinitumcorporation.ai|hrvst-ru"
   "veil-vpn|veil-russia|ru-central1-d|ru.infinitumveilvpn.app,ru-api.infinitumveilvpn.app|veil-ru"
@@ -30,6 +30,8 @@ SERVERS=(
   "vyral|vyral-russia|ru-central1-a|ru-vyral.infinitumcorporation.ai|vyral-london-ru"
   "aleph|aleph-russia|ru-central1-d|ru-aleph.infinitumcorporation.ai|aleph-pr-ru"
   "capital-chronicles|capital-chronicles-russia|ru-central1-e|ru-capital-chronicles.infinitumcorporation.ai|capital-chronicles-ru"
+  # Runs a local model (llama.cpp, Qwen3-4B), so it needs more than the standard shape.
+  "zerkalo|zerkalo-russia|ru-central1-d|ru-zerkalo.infinitumcorporation.ai|zerkalo-ru|4/8/30"
 )
 
 run() { if [ "$APPLY" = 1 ]; then "$@"; else printf '+'; printf ' %q' "$@"; echo; fi; }
@@ -50,12 +52,13 @@ test -f "$KEY" || { echo "missing SSH public key $KEY" >&2; exit 1; }
 
 want=("$@")
 for row in "${SERVERS[@]}"; do
-  IFS='|' read -r product name zone hosts repo <<<"$row"
+  IFS='|' read -r product name zone hosts repo shape <<<"$row"
+  IFS='/' read -r cores mem disk <<<"${shape:-2/4/20}"
   if [ ${#want[@]} -gt 0 ] && [[ ! " ${want[*]} " == *" $product "* ]]; then continue; fi
   if command yc compute instance get --name "$name" --folder-id "$FOLDER" >/dev/null 2>&1; then
     echo "== $name exists, skipped"; continue
   fi
-  echo "== $name ($product, $zone)"
+  echo "== $name ($product, $zone, $cores vCPU, $mem GB, $disk GB disk)"
   nat="nat-ip-version=ipv4"
   if [ "$STATIC" = 1 ]; then
     run yc vpc address create --name "$name-ip" --external-ipv4 "zone=$zone" \
@@ -66,8 +69,8 @@ for row in "${SERVERS[@]}"; do
     fi
   fi
   run yc compute instance create --name "$name" --zone "$zone" \
-    --platform standard-v3 --cores 2 --core-fraction 100 --memory 4 \
-    --create-boot-disk "image-folder-id=standard-images,image-family=ubuntu-2404-lts,size=20,type=network-ssd" \
+    --platform standard-v3 --cores "$cores" --core-fraction 100 --memory "$mem" \
+    --create-boot-disk "image-folder-id=standard-images,image-family=ubuntu-2404-lts,size=$disk,type=network-ssd" \
     --network-interface "subnet-name=default-$zone,$nat,security-group-ids=$SG" \
     --ssh-key "$KEY" --labels "product=$product,region=russia"
   if [ "$APPLY" = 1 ]; then
