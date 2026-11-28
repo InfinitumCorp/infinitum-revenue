@@ -232,6 +232,8 @@ Reviews on 2026-11-28 (read-only, at main):
   Cloudflare Email Routing and outbound is Cloudflare Email Sending, both Worker-only. A Russia copy needs code: an
   inbound adapter (Postfix on 25), an outbound sender (a Russian relay on 587, since Yandex blocks 25 by default),
   SPF/DKIM/DMARC, billing turned off (it calls the revenue Worker), and a Russia mail domain matching `ru-id`.
+  That code is in infinitum-nexus#318 (`feat/cumulus-mail-node-russia`: Postfix in, SMTP out, billing switch), CI
+  green, not merged. Still needed after merge: the relay account, the mail domain and its DNS records.
 - **Cumulus Data Exchange**: `apps/data-exchange` is a 142-line file-store API with no sign-in, and it makes a new
   ledger signer on every start. The real console is InfinitumCorp/cumulus-exchange (Postgres, Keycloak, SeaweedFS).
   Pick the base first, then add Cumulus ID Russia sign-in.
