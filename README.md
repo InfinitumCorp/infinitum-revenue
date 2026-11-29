@@ -51,8 +51,8 @@ Set secrets with `npx wrangler secret put <NAME>` (or in the Cloudflare dashboar
 | `CUMULUS_ID_AUDIENCES` | var | Optional comma-separated client ids; when set, a token's `azp`/`aud` must match one. |
 | `CRON_SECRET` | secret | Protects the manual `GET /cron/flush-usage` route. The Worker's own cron trigger doesn't need it. |
 | `RECAPTCHA_SECRET_KEY` | secret, optional | Standard reCAPTCHA v2/v3 secret (`https://www.google.com/recaptcha/api/siteverify`). Not reCAPTCHA Enterprise. When set, `POST /v1/signup` requires a token in the `X-Recaptcha-Token` header or a `recaptchaToken` JSON field. v2 passes on `success`; v3 must also score at least 0.5. Unset leaves signup unchanged. The site key stays in the product frontend. Checkout, portal and webhook routes are not challenged. |
-| `PUBLIC_URL` | var | Fallback Checkout / portal landing pages (`/billing/success`, `/billing/cancelled`, `/billing`). |
-| `RETURN_HOSTS` | var | Comma-separated product domains apps may pass as `returnUrl` on checkout, credits and portal calls; these origins also get CORS on the customer API. |
+| `PUBLIC_URL` | var | Fallback Checkout / portal / Connect landing pages (`/billing/success`, `/billing/cancelled`, `/billing`, `/billing/payouts`). |
+| `RETURN_HOSTS` | var | Comma-separated product domains apps may pass as `returnUrl` on any call that opens Stripe; these origins also get CORS on the customer API. |
 | `STRIPE_AUTOMATIC_TAX` | var | `true` to enable Stripe Tax (default `false` in `wrangler.jsonc`). |
 | `TOKEN_PAYOUTS_ENABLED` | var | Leave `false` until the token programme has had legal review. |
 | `INFINITUM_GEO_ENABLED` | var | `true` forces geo routing on. `false` forces it off. When unset, the persisted toggle is used. Default off. |
@@ -91,6 +91,8 @@ Country and site-category annotation for cyber review uses the v2fly `geoip.dat`
 Auth: `Authorization: Bearer <org API key>` (from signup), **or the signed-in user's Cumulus ID access token** (verified against `id.cumuluscloud.app` JWKS; each Cumulus ID gets its own billing org on first use), or the admin key for `/v1/admin/*`.
 
 Product apps take payments by sending the user's Cumulus ID token to `POST /v1/subscriptions/checkout` with a `planId` and a `returnUrl` on their own domain (listed in `RETURN_HOSTS`), then redirecting to the returned Stripe Checkout `url`. `GET /v1/me/entitlements` tells the app which tier the user holds, and `POST /v1/billing/portal` opens Stripe's portal for upgrades and cancellation. No Stripe key ever goes to a product app.
+
+Every call that opens Stripe (`/subscriptions/checkout`, `/credits/checkout`, `/orders`, `/marketplace/assets/:id/licence`, `/missions`, `/billing/portal`, `/payout-account`) takes the same optional `returnUrl`. Checkout appends `billing=success&session_id=…` or `billing=cancelled` to it. A URL off `RETURN_HOSTS`, or one that isn't https, is refused with 400 before anything is created. Without one, the customer lands on this API's own `/billing/*` pages.
 
 | Method & path | What it does |
 |---|---|

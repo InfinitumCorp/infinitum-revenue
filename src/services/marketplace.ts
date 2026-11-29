@@ -11,7 +11,7 @@
 import { newId, type Db } from "../db.js";
 import { type Ctx, fail, audit } from "../context.js";
 import { getMarketplace, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
-import { ensureCustomerId, type Org } from "./billing.js";
+import { checkReturnUrl, checkoutUrls, ensureCustomerId, type Org } from "./billing.js";
 import { paymentFor } from "./refunds.js";
 
 const PURPOSE = "data_licensing";
@@ -73,7 +73,8 @@ export function splitRevenue(product: string, grossCents: number) {
   return { contributor, platform: grossCents - contributor };
 }
 
-export async function buyLicence(ctx: Ctx, buyer: Org, assetId: string, permittedUse: string) {
+export async function buyLicence(ctx: Ctx, buyer: Org, assetId: string, permittedUse: string, returnUrl?: string) {
+  const urls = checkoutUrls(ctx, returnUrl);
   if (buyer.kind === "individual") fail(403, "buyer_not_eligible", "Only verified business or government accounts can license data");
   const [asset] = await ctx.db.query(`select a.* from data_assets a where a.id=$1 and ${LIVE_ASSET}`, [assetId]);
   if (!asset) fail(404, "asset_unavailable", "Asset is not available");
@@ -85,7 +86,7 @@ export async function buyLicence(ctx: Ctx, buyer: Org, assetId: string, permitte
   const session = await ctx.pay.paymentCheckout({
     customerId: await ensureCustomerId(ctx, buyer), orgId: buyer.id, purpose: "licence", ref: id,
     items: [{ name: `Data licence (${permittedUse}): ${asset.title}`, amountCents: gross, quantity: 1 }],
-    successUrl: `${ctx.config.publicUrl}/marketplace/licences/${id}`, cancelUrl: `${ctx.config.publicUrl}/marketplace`,
+    ...urls,
   });
   await ctx.db.query(`insert into asset_licences (id, asset_id, buyer_org_id, permitted_use, gross_cents, contributor_cents, platform_cents, status, provider_session_id)
     values ($1,$2,$3,$4,$5,$6,$7,'pending_payment',$8)`, [id, asset.id, buyer.id, permittedUse, gross, split.contributor, split.platform, session.id]);
@@ -103,8 +104,9 @@ export async function activateLicence(db: Db, licenceId: string) {
 // ------------------------------------------------------------- missions (buyer-funded bounties)
 
 export async function createMission(ctx: Ctx, buyer: Org, a: {
-  product: string; title: string; brief: string; permittedUse: string; rewardCents: number; slots: number;
+  product: string; title: string; brief: string; permittedUse: string; rewardCents: number; slots: number; returnUrl?: string;
 }) {
+  const urls = checkoutUrls(ctx, a.returnUrl);
   if (buyer.kind === "individual") fail(403, "buyer_not_eligible", "Only verified business or government accounts can post missions");
   const terms = getMarketplace(a.product);
   if (!terms || terms.missionFeeBps === 0) fail(400, "no_missions", `${a.product} does not support missions`);
@@ -117,7 +119,7 @@ export async function createMission(ctx: Ctx, buyer: Org, a: {
     customerId: await ensureCustomerId(ctx, buyer), orgId: buyer.id, purpose: "mission", ref: id,
     items: [{ name: `Mission budget: ${a.title} (${a.slots} × $${(a.rewardCents / 100).toFixed(2)})`, amountCents: budget, quantity: 1 },
             { name: "Marketplace fee", amountCents: fee, quantity: 1 }],
-    successUrl: `${ctx.config.publicUrl}/missions/${id}`, cancelUrl: `${ctx.config.publicUrl}/missions`,
+    ...urls,
   });
   await ctx.db.query(`insert into missions (id, buyer_org_id, product, title, brief, permitted_use, reward_cents, slots, fee_cents, status, provider_session_id)
     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending_funding',$10)`,
@@ -208,7 +210,9 @@ export async function earningsBalance(db: Db, orgId: string) {
   return { availableCents: Number(r.available), pendingCents: Number(r.pending) };
 }
 
-export async function setupPayoutAccount(ctx: Ctx, org: Org, a: { method: "bank" | "token"; walletAddress?: string; network?: string }) {
+export async function setupPayoutAccount(ctx: Ctx, org: Org, a: { method: "bank" | "token"; walletAddress?: string; network?: string; returnUrl?: string }) {
+  // Stripe sends the contributor back here after onboarding, and to the same URL if the link expires.
+  const returnUrl = checkReturnUrl(ctx, a.returnUrl)?.toString() ?? `${ctx.config.publicUrl}/billing/payouts`;
   if (a.method === "token") {
     if (!ctx.config.tokenPayoutsEnabled) fail(403, "token_payouts_disabled", "Token payouts are not enabled");
     if (!a.walletAddress || !["ethereum", "base", "solana"].includes(a.network ?? "")) fail(400, "bad_wallet", "walletAddress and network (ethereum|base|solana) are required");
@@ -218,7 +222,7 @@ export async function setupPayoutAccount(ctx: Ctx, org: Org, a: { method: "bank"
   }
   const [existing] = await ctx.db.query("select provider_account_id from payout_accounts where org_id=$1", [org.id]);
   const link = await ctx.pay.connectOnboarding({ existingAccountId: existing?.provider_account_id, email: org.email,
-    returnUrl: `${ctx.config.publicUrl}/earnings` });
+    returnUrl });
   await ctx.db.query(`insert into payout_accounts (org_id, method, provider_account_id) values ($1,'bank',$2)
     on conflict (org_id) do update set method='bank', provider_account_id=$2, updated_at=now()`, [org.id, link.accountId]);
   return { method: "bank", onboardingUrl: link.url };

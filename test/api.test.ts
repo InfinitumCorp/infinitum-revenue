@@ -337,6 +337,39 @@ describe("app return URLs and CORS", () => {
     expect(await page.text()).toContain("Payment complete");
   });
 
+  it("returns orders, licences, missions and payout onboarding to the app, or to pages this API serves", async () => {
+    const buyer = await signup("RetBuyer");
+    const seller = await signup("RetSeller", "individual");
+    const back = "https://rchtch.app/shop";
+    await call("POST", "/v1/orders", buyer.apiKey, { items: [{ sku: "eon_wearable", quantity: 1 }], returnUrl: back });
+    expect(lastCheckout().successUrl).toBe("https://rchtch.app/shop?billing=success&session_id={CHECKOUT_SESSION_ID}");
+    await call("POST", "/v1/orders", buyer.apiKey, { items: [{ sku: "eon_wearable", quantity: 1 }] });
+    expect(lastCheckout()).toMatchObject({ successUrl: "https://infinitum.test/billing/success?session_id={CHECKOUT_SESSION_ID}",
+      cancelUrl: "https://infinitum.test/billing/cancelled" });
+
+    await call("POST", "/v1/consents", seller.apiKey, { product: "hrvst" });
+    const a = await call("POST", "/v1/marketplace/assets", seller.apiKey, { product: "hrvst", title: "Aisles", permittedUses: ["retail_analytics"], priceCents: 1000, contentHash: "sha256:" + "b".repeat(64) });
+    await call("POST", `/v1/marketplace/assets/${a.body.id}/licence`, buyer.apiKey, { use: "retail_analytics", returnUrl: back });
+    expect(lastCheckout().cancelUrl).toBe("https://rchtch.app/shop?billing=cancelled");
+    await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "T", brief: "B", permittedUse: "retail_analytics", rewardCents: 500, slots: 1, returnUrl: back });
+    expect(lastCheckout().successUrl).toContain("https://rchtch.app/shop?billing=success");
+
+    await call("POST", "/v1/payout-account", seller.apiKey, { method: "bank" });
+    const onboard = () => [...pay.calls].reverse().find((c) => c.op === "connectOnboarding")!.args.returnUrl;
+    expect(onboard()).toBe("https://infinitum.test/billing/payouts");
+    expect((await app.request("/billing/payouts")).status).toBe(200);
+    await call("POST", "/v1/payout-account", seller.apiKey, { method: "bank", returnUrl: "https://rchtch.app/earnings" });
+    expect(onboard()).toBe("https://rchtch.app/earnings");
+
+    // A foreign return URL is refused before anything is created.
+    const before = (await call("GET", "/v1/orders", buyer.apiKey)).body.length;
+    const bad = await call("POST", "/v1/orders", buyer.apiKey, { items: [{ sku: "eon_wearable", quantity: 1 }], returnUrl: "https://evil.example/" });
+    expect(bad.status).toBe(400);
+    expect((await call("GET", "/v1/orders", buyer.apiKey)).body.length).toBe(before);
+    expect((await call("POST", `/v1/marketplace/assets/${a.body.id}/licence`, buyer.apiKey, { use: "retail_analytics", returnUrl: "http://rchtch.app/" })).status).toBe(400);
+    expect((await call("POST", "/v1/payout-account", seller.apiKey, { method: "bank", returnUrl: "https://evil.example/" })).status).toBe(400);
+  });
+
   it("grants CORS only to allow-listed origins and never on admin routes", async () => {
     const pre = (path: string, origin: string) => app.request(path, { method: "OPTIONS",
       headers: { origin, "access-control-request-method": "POST" } });
