@@ -22,3 +22,30 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # Bundle the Worker the way deploy does (no Cloudflare account needed), so a build break never reaches auto-deploy.
+      - run: npm run build
+
+  # The same flows through postgres.js on real Postgres, in both the Node-pool and the Worker's per-request mode.
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: rev
+          POSTGRES_PASSWORD: rev
+          POSTGRES_DB: rev
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rev" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx vitest run test/postgres.test.ts
+        env:
+          TEST_DATABASE_URL: postgres://rev:rev@127.0.0.1:5432/rev

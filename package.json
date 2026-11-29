@@ -6,6 +6,7 @@
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
     "test": "vitest run",
+    "test:pg": "vitest run test/postgres.test.ts",
     "typecheck": "tsc --noEmit",
     "stripe:sync": "tsx scripts/stripe-sync.ts",
     "geo:fetch": "tsx scripts/fetch-geo.ts",

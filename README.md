@@ -16,6 +16,12 @@ npm test          # end-to-end API tests on embedded Postgres + fake payments
 npm run dev       # http://localhost:8787, data in ./.data, fake payments
 ```
 
+The tests run on embedded PGlite. To run the core flows through postgres.js on a real Postgres too (as CI does), point `TEST_DATABASE_URL` at a scratch database. Its `infinitum_revenue` schema is dropped and recreated, so never use Supabase:
+
+```bash
+TEST_DATABASE_URL=postgres://rev:rev@127.0.0.1:5432/rev npm run test:pg
+```
+
 ## Hosting: Cloudflare Workers
 
 `src/worker.ts` is the Worker entry, configured in `wrangler.jsonc`. Each request boots the Hono app with its own short-lived Postgres connection and closes it once the response is sent. The cron trigger (`*/15 * * * *`) runs the Stripe usage flush that used to be a Vercel Cron.
