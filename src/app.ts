@@ -194,6 +194,31 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   });
   admin.delete("/licences/:id", async (c) => c.json({ revoked: (await contracts.revokeLicence(db, c.req.param("id"))).length === 1 }));
 
+  // Support view of one org: who it is, what it holds, what it is owed.
+  admin.get("/orgs/:id", async (c) => {
+    const org = await billing.getOrg(db, c.req.param("id"));
+    const [subscriptions, payouts, ent, earnings] = [
+      await db.query("select * from subscriptions where org_id=$1 order by updated_at desc", [org.id]),
+      await db.query("select * from payouts where org_id=$1 order by created_at desc limit 20", [org.id]),
+      await billing.entitlements(db, org),
+      await market.earningsBalance(db, org.id),
+    ];
+    return c.json({ org, entitlements: ent.products, creditsCents: ent.credits_cents, earnings, subscriptions, payouts });
+  });
+
+  admin.get("/payouts", async (c) => {
+    const status = z.enum(market.PAYOUT_STATUSES).optional().parse(c.req.query("status") || undefined);
+    return c.json(await market.listPayouts(db, status));
+  });
+  admin.post("/payouts/:id/settle", async (c) => {
+    const b = await body(c, z.object({ txRef: z.string().min(8).max(200) }));
+    return c.json(await market.settleTokenPayout(db, c.req.param("id"), { sent: true, ref: b.txRef }));
+  });
+  admin.post("/payouts/:id/fail", async (c) => {
+    const b = await body(c, z.object({ reason: z.string().min(1).max(500) }));
+    return c.json(await market.settleTokenPayout(db, c.req.param("id"), { sent: false, reason: b.reason }));
+  });
+
   admin.post("/usage/flush", async (c) => c.json(await billing.flushUnreportedUsage(ctx)));
   admin.get("/reports/revenue", async (c) => c.json(await revenueReport(db)));
 

@@ -228,6 +228,37 @@ export async function setupPayoutAccount(ctx: Ctx, org: Org, a: { method: "bank"
   return { method: "bank", onboardingUrl: link.url };
 }
 
+export const PAYOUT_STATUSES = ["pending", "sent", "failed"] as const;
+
+/** Operator view of payouts, newest first, with the wallet a token payout goes to. */
+export const listPayouts = (db: Db, status?: string) =>
+  db.query(`select p.*, a.wallet_address, a.network from payouts p left join payout_accounts a on a.org_id=p.org_id
+    where ($1::text is null or p.status=$1) order by p.created_at desc limit 200`, [status ?? null]);
+
+/**
+ * Operator: record how a token payout settled, until the on-chain settlement worker exists.
+ * `sent` stores the transaction reference; `failed` returns the amount to the contributor's
+ * available earnings. Bank payouts settle through Stripe and can't be changed here.
+ */
+export async function settleTokenPayout(db: Db, payoutId: string, outcome: { sent: true; ref: string } | { sent: false; reason: string }) {
+  return db.tx(async (tx) => {
+    const [p] = await tx.query("select * from payouts where id=$1 for update", [payoutId]);
+    if (!p) fail(404, "payout_not_found", "Payout not found");
+    if (p.method !== "token") fail(409, "not_token_payout", "Bank payouts settle through Stripe");
+    if (p.status !== "pending") fail(409, "bad_state", `Payout is already ${p.status}`);
+    if (outcome.sent) {
+      await tx.query("update payouts set status='sent', provider_ref=$2 where id=$1", [p.id, outcome.ref]);
+    } else {
+      await tx.query("update payouts set status='failed' where id=$1", [p.id]);
+      await tx.query(`insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)
+        on conflict (source, ref) do nothing`, [newId("ern"), p.org_id, Number(p.amount_cents), p.id]);
+    }
+    await audit(tx, p.org_id, "admin", outcome.sent ? "payout.settled" : "payout.failed", { payoutId: p.id, ...outcome });
+    const [out] = await tx.query("select * from payouts where id=$1", [p.id]);
+    return out;
+  });
+}
+
 export async function requestPayout(ctx: Ctx, org: Org) {
   const [acct] = await ctx.db.query("select * from payout_accounts where org_id=$1", [org.id]);
   if (!acct) fail(400, "no_payout_account", "Set up a payout account first");

@@ -125,7 +125,7 @@ Every call that opens Stripe (`/subscriptions/checkout`, `/credits/checkout`, `/
 | `GET /v1/engagements` | Client view of engagements and milestones |
 | `POST /v1/licences/verify`, `GET /v1/licences/public-key` | Verify a signed licence (devices can verify offline with the public key) |
 | `POST /v1/webhooks/payments` | Stripe webhook (signature-verified, processed once) |
-| **Admin** | `orgs/:id/approve`, `orgs/:id/verify-defense`, `orgs/:id/usage`, `engagements`, `milestones/:id/invoice`, `orders/:id/invoice-balance`, `orders/:id/fulfil`, `licences` (issue/revoke), `usage/flush`, `reports/revenue` |
+| **Admin** | `GET orgs/:id` (support view: plans, credits, earnings, subscriptions, payouts), `GET payouts?status=`, `payouts/:id/settle` / `payouts/:id/fail` (token payouts), `orgs/:id/approve`, `orgs/:id/verify-defense`, `orgs/:id/usage`, `engagements`, `milestones/:id/invoice`, `orders/:id/invoice-balance`, `orders/:id/fulfil`, `licences` (issue/revoke), `usage/flush`, `reports/revenue` |
 
 Product backends (SCALVS.ai, Cumulus, etc.) report usage with `POST /v1/admin/orgs/:orgId/usage` using the admin key, and gate
 features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
@@ -135,6 +135,6 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 - Refunds and lost disputes are reversed automatically (credits clawed back, contributor share reversed, licence/order/mission closed on a full refund, and a partner's referral commission taken back pro rata when the referred customer's invoice is refunded or charged back). Money already paid out to a contributor is not pulled back from their bank; it becomes a negative balance recovered from future earnings.
 - Overage events Stripe can no longer accept (older than 35 days, for example after a long outage) are skipped by the usage flush and reported as `expired` with their total, so they don't block newer usage. They have to be billed by hand.
 - Cancelling a mission refunds the unspent budget automatically; if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
-- Token settlement (on-chain payouts via FIRM Wallet) is not implemented; token payouts stay `pending`.
+- Token settlement (on-chain payouts via FIRM Wallet) is not automated. Token payouts stay `pending` until an operator sends them and records the transaction with `POST /v1/admin/payouts/:id/settle` (`txRef`), or marks them failed with `/fail`, which returns the amount to the contributor's available earnings. Token payouts stay off (`TOKEN_PAYOUTS_ENABLED=false`) until legal review.
 - No end-user UI; this is the API the site and products call.
 - Not yet run against live Stripe. `test/stripe.test.ts` drives the real Stripe adapter with Stripe-signed webhooks and a recording HTTP double, so request shapes and event mapping are tested, but not Stripe's server-side validation.
