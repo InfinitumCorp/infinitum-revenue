@@ -110,11 +110,16 @@ export async function register(ctx: Ctx, input: { wallet: string; picks: string[
   }
 
   const hash = input.ip ? ipHash(ctx, input.ip) : null;
-  if (hash) {
-    const [r] = await db.query<{ n: string }>(
-      "select count(*)::text as n from drop_registrations where ip_hash = $1 and created_at > now() - interval '24 hours'", [hash]);
-    if (Number(r?.n ?? 0) >= MAX_NEW_PER_IP_PER_DAY) fail(429, "too_many_wallets", "Too many wallets registered from this connection today. Try again tomorrow.");
-  }
-  await db.query("insert into drop_registrations (wallet, picks, ip_hash) values ($1, $2, $3) on conflict (wallet) do nothing", [wallet, picks, hash]);
-  return { ...(await entry(db, wallet))!, created: true };
+  // Count and insert under one lock per connection, so parallel requests can't all pass the limit.
+  const inserted = await db.tx(async (tx) => {
+    if (hash) {
+      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`drop_ip:${hash}`]);
+      const [r] = await tx.query<{ n: string }>(
+        "select count(*)::text as n from drop_registrations where ip_hash = $1 and created_at > now() - interval '24 hours'", [hash]);
+      if (Number(r?.n ?? 0) >= MAX_NEW_PER_IP_PER_DAY) fail(429, "too_many_wallets", "Too many wallets registered from this connection today. Try again tomorrow.");
+    }
+    return tx.query("insert into drop_registrations (wallet, picks, ip_hash) values ($1, $2, $3) on conflict (wallet) do nothing returning wallet", [wallet, picks, hash]);
+  });
+  // A parallel request may have registered the same wallet first: it keeps that place in line.
+  return { ...(await entry(db, wallet))!, created: inserted.length === 1 };
 }

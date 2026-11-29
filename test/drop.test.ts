@@ -91,3 +91,19 @@ describe("Genesis Drop", () => {
     expect(res.headers.get("access-control-allow-origin")).toBe("https://infinitumcorporation.ai");
   });
 });
+
+describe("per-connection limit under parallel requests", () => {
+  it("lets exactly the limit through when many registrations arrive at once", async () => {
+    const results = await Promise.all(Array.from({ length: MAX_NEW_PER_IP_PER_DAY + 4 }, () =>
+      call("POST", "/v1/drop/registrations", { wallet: wallet(), picks: ["FIRM"] }, "198.51.100.9")));
+    expect(results.filter((r) => r.status === 201)).toHaveLength(MAX_NEW_PER_IP_PER_DAY);
+    expect(results.filter((r) => r.status === 429)).toHaveLength(4);
+  });
+
+  it("gives one place to a wallet registered twice at once", async () => {
+    const w = wallet();
+    const [a, b] = await Promise.all([1, 2].map(() => call("POST", "/v1/drop/registrations", { wallet: w, picks: ["VEIL"] })));
+    expect([a.status, b.status].sort()).toEqual([200, 201]);
+    expect(a.body.position).toBe(b.body.position);
+  });
+});
