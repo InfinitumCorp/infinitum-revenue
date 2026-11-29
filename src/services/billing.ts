@@ -44,6 +44,9 @@ export async function orgForCid(ctx: Ctx, claims: { sub: string; email?: string;
   const existing = await find(ctx.db);
   if (existing) return existing;
   return ctx.db.tx(async (db) => {
+    // A product app often fires several calls at once on a new user's first page load; let
+    // one create the org and the rest wait for it, instead of failing on the cid_links key.
+    await db.query("select pg_advisory_xact_lock(hashtext($1))", [`cid:${claims.sub}`]);
     const again = await find(db);
     if (again) return again;
     const id = newId("org");

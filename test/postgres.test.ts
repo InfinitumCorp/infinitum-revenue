@@ -10,6 +10,7 @@ import { createApp } from "../src/app.js";
 import { DB_SCHEMA, migrate, postgresDb, type Db } from "../src/db.js";
 import { FakePayments } from "../src/payments.js";
 import type { Ctx } from "../src/context.js";
+import { orgForCid } from "../src/services/billing.js";
 
 const url = process.env.TEST_DATABASE_URL;
 const ADMIN = "p".repeat(40);
@@ -98,6 +99,14 @@ describe.skipIf(!url).each([{ perRequest: false }, { perRequest: true }])("on re
     const e = { eventId: id, kind: "checkout.completed", sessionId: `cs_d_${perRequest}`, paymentIntentId: `pi_d_${perRequest}`, purpose: "credits", ref: "credits_25", orgId: user.orgId, amountCents: 2500 };
     await Promise.all(Array.from({ length: 4 }, () => call("POST", "/v1/webhooks/payments", undefined, e, { "stripe-signature": "test" })));
     expect((await call("GET", "/v1/me/entitlements", user.apiKey)).body.credits_cents).toBe(2500);
+  });
+
+  it("creates one billing org when a new Cumulus ID's first calls arrive together", async () => {
+    const ctx = { db, pay: new FakePayments(), config: { publicUrl: "https://infinitum.test", adminApiKey: ADMIN, tokenPayoutsEnabled: false } };
+    const sub = `cid-race-${perRequest}`;
+    const orgs = await Promise.all(Array.from({ length: 5 }, () => orgForCid(ctx, { sub, name: "First Visit" })));
+    expect(new Set(orgs.map((o) => o.id)).size).toBe(1);
+    expect((await db.query("select count(*)::int as n from cid_links where subject=$1", [sub]))[0].n).toBe(1);
   });
 
   it("registers Genesis Drop wallets", async () => {
