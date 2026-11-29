@@ -94,6 +94,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 
 | Method & path | What it does |
 |---|---|
+| `GET /v1/openapi.json` | OpenAPI 3.1 description of every route (a test keeps it in step with the app) |
 | `GET /v1/catalog` | Plans, meters, hardware, marketplace terms, credit packs |
 | `POST /v1/signup` | Create an org (+ optional `referralCode`) → API key |
 | `GET /v1/drop` | Genesis Drop (public): dates, tiers with spots taken, tokens, total registered |
