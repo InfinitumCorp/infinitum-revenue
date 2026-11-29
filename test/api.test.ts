@@ -114,6 +114,20 @@ describe("subscriptions", () => {
     expect(report.body.recurring.byProduct.scalvs).toBe(2900);
   });
 
+  it("sends a past-due customer to the portal instead of selling a second subscription", async () => {
+    const { apiKey, orgId } = await signup("Overdue");
+    await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_pd", orgId, planId: "scalvs_pro", status: "active",
+      quantity: 1, periodStart: new Date(), periodEnd: new Date(Date.now() + 864e5), cancelAtPeriodEnd: false } as any);
+    await webhook({ kind: "invoice.failed", invoiceId: "in_f", customerId: "cus_x", providerSubscriptionId: "sub_pd" } as any);
+    const r = await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "scalvs_pro" });
+    expect(r.status).toBe(409);
+    expect(r.body.error.code).toBe("payment_overdue");
+    // Once Stripe gives up and cancels it, a new checkout is allowed.
+    await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_pd", orgId, planId: "scalvs_pro", status: "canceled",
+      quantity: 1, periodStart: null, periodEnd: null, cancelAtPeriodEnd: false } as any);
+    expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "scalvs_pro" })).status).toBe(200);
+  });
+
   it("a late, out-of-order subscription update does not revive a canceled subscription", async () => {
     const { apiKey, orgId } = await signup("Late");
     const sub = { kind: "subscription.updated", providerSubscriptionId: "sub_late", orgId, planId: "scalvs_pro", status: "active",

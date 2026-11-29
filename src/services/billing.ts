@@ -99,6 +99,8 @@ export { customerId as ensureCustomerId };
 // ------------------------------------------------------------- subscriptions
 
 const LIVE = ["active", "trialing"];
+/** Not entitled, but still a live subscription at Stripe that will be charged again. */
+const AWAITING_PAYMENT = ["past_due", "unpaid", "paused"];
 
 export async function activeSubscription(db: Db, orgId: string, product: string) {
   const [s] = await db.query(
@@ -195,6 +197,11 @@ export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: stri
   if (!plan.perSeat && quantity !== 1) fail(400, "bad_quantity", "This plan is not sold per seat");
   if (await activeSubscription(ctx.db, org.id, plan.product))
     fail(409, "already_subscribed", "Already subscribed to this product. Use the billing portal to change plans.");
+  // A subscription whose payment failed is still alive at Stripe and is retried; a second checkout would
+  // leave the customer paying twice once the retry succeeds. They fix the card in the portal instead.
+  const [unpaid] = await ctx.db.query("select status from subscriptions where org_id=$1 and product=$2 and status = any($3) limit 1",
+    [org.id, plan.product, AWAITING_PAYMENT]);
+  if (unpaid) fail(409, "payment_overdue", `Your subscription to this product is ${unpaid.status}. Update the payment method in the billing portal.`);
   const cid = await customerId(ctx, org);
   const session = await ctx.pay.subscriptionCheckout({
     customerId: cid, orgId: org.id, planId: plan.id, quantity, trialDays: plan.trialDays, ...urls,
