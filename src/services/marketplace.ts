@@ -11,7 +11,7 @@
 import { newId, type Db } from "../db.js";
 import { type Ctx, fail, audit } from "../context.js";
 import { getMarketplace, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
-import { ensureCustomerId, type Org } from "./billing.js";
+import { checkoutUrls, ensureCustomerId, type Org } from "./billing.js";
 import { paymentFor } from "./refunds.js";
 
 const PURPOSE = "data_licensing";
@@ -73,7 +73,8 @@ export function splitRevenue(product: string, grossCents: number) {
   return { contributor, platform: grossCents - contributor };
 }
 
-export async function buyLicence(ctx: Ctx, buyer: Org, assetId: string, permittedUse: string) {
+export async function buyLicence(ctx: Ctx, buyer: Org, assetId: string, permittedUse: string, returnUrl?: string) {
+  const appUrls = returnUrl ? checkoutUrls(ctx, returnUrl) : null;
   if (buyer.kind === "individual") fail(403, "buyer_not_eligible", "Only verified business or government accounts can license data");
   const [asset] = await ctx.db.query(`select a.* from data_assets a where a.id=$1 and ${LIVE_ASSET}`, [assetId]);
   if (!asset) fail(404, "asset_unavailable", "Asset is not available");
@@ -85,7 +86,7 @@ export async function buyLicence(ctx: Ctx, buyer: Org, assetId: string, permitte
   const session = await ctx.pay.paymentCheckout({
     customerId: await ensureCustomerId(ctx, buyer), orgId: buyer.id, purpose: "licence", ref: id,
     items: [{ name: `Data licence (${permittedUse}): ${asset.title}`, amountCents: gross, quantity: 1 }],
-    successUrl: `${ctx.config.publicUrl}/marketplace/licences/${id}`, cancelUrl: `${ctx.config.publicUrl}/marketplace`,
+    ...(appUrls ?? { successUrl: `${ctx.config.publicUrl}/marketplace/licences/${id}`, cancelUrl: `${ctx.config.publicUrl}/marketplace` }),
   });
   await ctx.db.query(`insert into asset_licences (id, asset_id, buyer_org_id, permitted_use, gross_cents, contributor_cents, platform_cents, status, provider_session_id)
     values ($1,$2,$3,$4,$5,$6,$7,'pending_payment',$8)`, [id, asset.id, buyer.id, permittedUse, gross, split.contributor, split.platform, session.id]);
@@ -103,8 +104,9 @@ export async function activateLicence(db: Db, licenceId: string) {
 // ------------------------------------------------------------- missions (buyer-funded bounties)
 
 export async function createMission(ctx: Ctx, buyer: Org, a: {
-  product: string; title: string; brief: string; permittedUse: string; rewardCents: number; slots: number;
+  product: string; title: string; brief: string; permittedUse: string; rewardCents: number; slots: number; returnUrl?: string;
 }) {
+  const appUrls = a.returnUrl ? checkoutUrls(ctx, a.returnUrl) : null;
   if (buyer.kind === "individual") fail(403, "buyer_not_eligible", "Only verified business or government accounts can post missions");
   const terms = getMarketplace(a.product);
   if (!terms || terms.missionFeeBps === 0) fail(400, "no_missions", `${a.product} does not support missions`);
@@ -117,7 +119,7 @@ export async function createMission(ctx: Ctx, buyer: Org, a: {
     customerId: await ensureCustomerId(ctx, buyer), orgId: buyer.id, purpose: "mission", ref: id,
     items: [{ name: `Mission budget: ${a.title} (${a.slots} × $${(a.rewardCents / 100).toFixed(2)})`, amountCents: budget, quantity: 1 },
             { name: "Marketplace fee", amountCents: fee, quantity: 1 }],
-    successUrl: `${ctx.config.publicUrl}/missions/${id}`, cancelUrl: `${ctx.config.publicUrl}/missions`,
+    ...(appUrls ?? { successUrl: `${ctx.config.publicUrl}/missions/${id}`, cancelUrl: `${ctx.config.publicUrl}/missions` }),
   });
   await ctx.db.query(`insert into missions (id, buyer_org_id, product, title, brief, permitted_use, reward_cents, slots, fee_cents, status, provider_session_id)
     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending_funding',$10)`,
@@ -135,6 +137,7 @@ export const openMissions = (db: Db, product: string) =>
 export async function submitToMission(db: Db, contributor: Org, missionId: string, assetId: string) {
   const [m] = await db.query("select * from missions where id=$1 and status='open'", [missionId]);
   if (!m) fail(404, "mission_unavailable", "Mission is not open");
+  if (m.buyer_org_id === contributor.id) fail(400, "own_mission", "Cannot submit to your own mission");
   const [a] = await db.query(`select a.* from data_assets a where a.id=$1 and a.contributor_org_id=$2 and ${LIVE_ASSET}`, [assetId, contributor.id]);
   if (!a) fail(404, "asset_unavailable", "Asset not found or not listed");
   if (a.product !== m.product || !a.permitted_uses.includes(m.permitted_use))
@@ -165,6 +168,48 @@ export async function reviewSubmission(db: Db, buyer: Org, submissionId: string,
     return { status: "accepted" };
   });
 }
+
+// ------------------------------------------------------------- read models for buyers and contributors
+
+/** Missions the org posted, newest first, with submission counts by status. */
+export const myMissions = (db: Db, buyerOrgId: string) =>
+  db.query(`select m.id, m.product, m.title, m.brief, m.permitted_use, m.reward_cents, m.slots, m.slots_filled, m.fee_cents, m.status, m.created_at,
+      count(s.id) filter (where s.status='submitted')::int as submissions_pending,
+      count(s.id) filter (where s.status='accepted')::int as submissions_accepted,
+      count(s.id) filter (where s.status='rejected')::int as submissions_rejected
+    from missions m left join mission_submissions s on s.mission_id=m.id
+    where m.buyer_org_id=$1 group by m.id order by m.created_at desc limit 200`, [buyerOrgId]);
+
+/**
+ * Submissions to one of the buyer's missions, so they can review them. The asset's content hash lets the
+ * buyer check what they receive; the contributor is not identified.
+ */
+export async function missionSubmissions(db: Db, buyer: Org, missionId: string, status?: string) {
+  const [m] = await db.query("select id from missions where id=$1 and buyer_org_id=$2", [missionId, buyer.id]);
+  if (!m) fail(404, "mission_not_found", "Mission not found");
+  return db.query(`select s.id, s.status, s.created_at, a.id as asset_id, a.title as asset_title, a.description as asset_description,
+      a.content_hash as asset_content_hash
+    from mission_submissions s join data_assets a on a.id=s.asset_id
+    where s.mission_id=$1 and ($2::text is null or s.status=$2) order by s.created_at, s.id`, [missionId, status ?? null]);
+}
+
+/** The org's own submissions to missions and how they were reviewed. */
+export const mySubmissions = (db: Db, contributorOrgId: string) =>
+  db.query(`select s.id, s.mission_id, s.asset_id, s.status, s.created_at, m.title as mission_title, m.reward_cents
+    from mission_submissions s join missions m on m.id=s.mission_id
+    where s.contributor_org_id=$1 order by s.created_at desc limit 200`, [contributorOrgId]);
+
+/** Data licences the org bought (or received through missions). */
+export const myLicences = (db: Db, buyerOrgId: string) =>
+  db.query(`select l.id, l.asset_id, l.permitted_use, l.gross_cents, l.status, l.created_at, a.product, a.title as asset_title, a.content_hash as asset_content_hash
+    from asset_licences l join data_assets a on a.id=l.asset_id
+    where l.buyer_org_id=$1 order by l.created_at desc limit 200`, [buyerOrgId]);
+
+/** Assets the org listed, live or not, with how many active licences each has sold. */
+export const myAssets = (db: Db, contributorOrgId: string) =>
+  db.query(`select a.id, a.product, a.title, a.description, a.permitted_uses, a.price_cents, a.content_hash, a.status, a.expires_at, a.created_at,
+      (select count(*)::int from asset_licences l where l.asset_id=a.id and l.status='active') as active_licences
+    from data_assets a where a.contributor_org_id=$1 order by a.created_at desc limit 200`, [contributorOrgId]);
 
 /**
  * Cancels a mission and refunds the unspent budget (unfilled slots) plus the matching share of the fee

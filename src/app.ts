@@ -269,7 +269,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
 
   v1.post("/orders", async (c) => {
     const b = await body(c, z.object({ items: z.array(z.object({ sku: z.string(), quantity: z.number().int().min(1).max(1000) })).min(1),
-      shipping: z.record(z.string(), z.unknown()).optional() }));
+      shipping: z.record(z.string(), z.unknown()).optional(), returnUrl: z.string().max(2000).optional() }));
     return c.json(await commerce.createOrder(ctx, c.get("org"), b), 201);
   });
   v1.get("/orders", async (c) => c.json(await commerce.listOrders(db, c.get("org").id)));
@@ -289,16 +289,25 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   });
   v1.get("/marketplace/:product/assets", async (c) => c.json(await market.browseAssets(db, c.req.param("product"))));
   v1.post("/marketplace/assets/:id/licence", async (c) => {
-    const b = await body(c, z.object({ use: z.string() }));
-    return c.json(await market.buyLicence(ctx, c.get("org"), c.req.param("id"), b.use));
+    const b = await body(c, z.object({ use: z.string(), returnUrl: z.string().max(2000).optional() }));
+    return c.json(await market.buyLicence(ctx, c.get("org"), c.req.param("id"), b.use, b.returnUrl));
   });
 
   v1.post("/missions", async (c) => {
     const b = await body(c, z.object({ product, title: z.string().min(1), brief: z.string().min(1), permittedUse: z.string(),
-      rewardCents: z.number().int(), slots: z.number().int() }));
+      rewardCents: z.number().int(), slots: z.number().int(), returnUrl: z.string().max(2000).optional() }));
     return c.json(await market.createMission(ctx, c.get("org"), b), 201);
   });
   v1.get("/marketplace/:product/missions", async (c) => c.json(await market.openMissions(db, c.req.param("product"))));
+  // Registered before /missions/:id/... so "mine" is never read as a mission id.
+  v1.get("/missions/mine", async (c) => c.json(await market.myMissions(db, c.get("org").id)));
+  v1.get("/missions/:id/submissions", async (c) => {
+    const q = z.object({ status: z.enum(["submitted", "accepted", "rejected"]).optional() }).parse(c.req.query());
+    return c.json(await market.missionSubmissions(db, c.get("org"), c.req.param("id"), q.status));
+  });
+  v1.get("/submissions/mine", async (c) => c.json(await market.mySubmissions(db, c.get("org").id)));
+  v1.get("/marketplace/licences", async (c) => c.json(await market.myLicences(db, c.get("org").id)));
+  v1.get("/marketplace/assets/mine", async (c) => c.json(await market.myAssets(db, c.get("org").id)));
   v1.post("/missions/:id/submissions", async (c) => {
     const b = await body(c, z.object({ assetId: z.string() }));
     return c.json(await market.submitToMission(db, c.get("org"), c.req.param("id"), b.assetId), 201);

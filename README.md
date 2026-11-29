@@ -108,12 +108,15 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `GET /v1/usage` | Usage events, newest first (`meter`, `limit` up to 200, `before` = the `nextBefore` of the previous page) |
 | `GET /v1/credits` | Credit balance and ledger (top-ups, usage draws, refund claw-backs), paged like `/v1/usage` |
 | `POST /v1/credits/checkout` | Buy a prepaid credit pack |
-| `POST /v1/orders`, `GET /v1/orders` | Hardware order (full payment or deposit) |
+| `POST /v1/orders`, `GET /v1/orders` | Hardware order (full payment or deposit; optional `returnUrl`) |
 | `POST /v1/consents`, `DELETE /v1/consents/:product` | Grant / withdraw data-licensing consent |
 | `POST /v1/marketplace/assets` | List a consented data asset |
 | `GET /v1/marketplace/:product/assets` | Browse live assets |
-| `POST /v1/marketplace/assets/:id/licence` | Buy a licence for a permitted use |
-| `POST /v1/missions`, `GET /v1/marketplace/:product/missions` | Post / browse buyer-funded missions |
+| `POST /v1/marketplace/assets/:id/licence` | Buy a licence for a permitted use (optional `returnUrl`) |
+| `GET /v1/marketplace/licences`, `GET /v1/marketplace/assets/mine` | Licences the org holds; assets the org listed, with active licence counts |
+| `POST /v1/missions`, `GET /v1/marketplace/:product/missions` | Post (optional `returnUrl`) / browse buyer-funded missions |
+| `GET /v1/missions/mine`, `GET /v1/missions/:id/submissions` | Buyer: own missions with submission counts; a mission's submissions to review (`status` filter). Contributors stay anonymous |
+| `GET /v1/submissions/mine` | Contributor: own submissions and how they were reviewed |
 | `POST /v1/missions/:id/submissions`, `POST /v1/submissions/:id/review`, `POST /v1/missions/:id/cancel` | Mission workflow |
 | `GET /v1/earnings`, `POST /v1/payout-account`, `POST /v1/payouts` | Contributor / partner earnings and payouts |
 | `POST /v1/referral-codes` | Create a partner code |

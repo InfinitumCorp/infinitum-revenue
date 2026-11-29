@@ -2,9 +2,9 @@
 import { newId, type Db } from "../db.js";
 import { type Ctx, fail, audit } from "../context.js";
 import { getSku } from "../catalog.js";
-import { ensureCustomerId, type Org } from "./billing.js";
+import { checkoutUrls, ensureCustomerId, type Org } from "./billing.js";
 
-export async function createOrder(ctx: Ctx, org: Org, a: { items: { sku: string; quantity: number }[]; shipping?: unknown }) {
+export async function createOrder(ctx: Ctx, org: Org, a: { items: { sku: string; quantity: number }[]; shipping?: unknown; returnUrl?: string }) {
   if (!a.items?.length) fail(400, "empty_order", "Order has no items");
   let total = 0, dueNow = 0;
   const lines = a.items.map(({ sku, quantity }) => {
@@ -18,13 +18,15 @@ export async function createOrder(ctx: Ctx, org: Org, a: { items: { sku: string;
     return { sku: s.id, name: s.name, quantity, unitCents: s.priceCents, depositRatio: s.depositRatio };
   });
   const id = newId("ord");
+  const urls = a.returnUrl ? checkoutUrls(ctx, a.returnUrl)
+    : { successUrl: `${ctx.config.publicUrl}/orders/${id}?paid=1`, cancelUrl: `${ctx.config.publicUrl}/orders/${id}?cancelled=1` };
   const isDeposit = dueNow < total;
   const session = await ctx.pay.paymentCheckout({
     customerId: await ensureCustomerId(ctx, org), orgId: org.id, purpose: "order", ref: id,
     items: isDeposit
       ? [{ name: `Reservation deposit: ${lines.map((l) => `${l.quantity}× ${l.name}`).join(", ")}`, amountCents: dueNow, quantity: 1 }]
       : lines.map((l) => ({ name: l.name, amountCents: l.unitCents, quantity: l.quantity })),
-    successUrl: `${ctx.config.publicUrl}/orders/${id}?paid=1`, cancelUrl: `${ctx.config.publicUrl}/orders/${id}?cancelled=1`,
+    ...urls,
   });
   await ctx.db.query(
     `insert into orders (id, org_id, status, items, total_cents, due_now_cents, balance_cents, provider_session_id, shipping)
