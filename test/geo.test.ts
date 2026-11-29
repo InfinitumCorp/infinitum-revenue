@@ -179,7 +179,8 @@ describe("geo-routing toggle", () => {
   });
 });
 
-describe("product API hook", () => {
+// Each case boots one or two PGlite databases and runs the migrations: slower than the 5s default on CI.
+describe("product API hook", { timeout: 30_000 }, () => {
   afterEach(() => vi.restoreAllMocks());
 
   async function app(geoEnabled: boolean) {
