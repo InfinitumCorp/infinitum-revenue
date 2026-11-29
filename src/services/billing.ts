@@ -264,9 +264,10 @@ export async function recordUsage(ctx: Ctx, org: Org, a: { meter: string; quanti
   if (!(a.quantity > 0)) fail(400, "bad_quantity", "quantity must be positive");
 
   const result = await ctx.db.tx(async (db) => {
+    // Lock first: two concurrent retries with the same key must not both pass the replay check.
+    await db.query("select pg_advisory_xact_lock(hashtext($1))", [`${org.id}:${meter.id}`]);
     const [dupe] = await db.query("select * from usage_events where org_id=$1 and idempotency_key=$2", [org.id, a.idempotencyKey]);
     if (dupe) return { event: dupe, replay: true, overageQty: 0 };
-    await db.query("select pg_advisory_xact_lock(hashtext($1))", [`${org.id}:${meter.id}`]);
 
     const { plan, sub } = await effectivePlan(db, org.id, meter.product);
     const { start, end } = periodFor(sub);
