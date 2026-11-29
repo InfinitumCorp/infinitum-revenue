@@ -55,6 +55,7 @@ Set secrets with `npx wrangler secret put <NAME>` (or in the Cloudflare dashboar
 | `RETURN_HOSTS` | var | Comma-separated product domains apps may pass as `returnUrl` on checkout, credits and portal calls; these origins also get CORS on the customer API. |
 | `STRIPE_AUTOMATIC_TAX` | var | `true` to enable Stripe Tax (default `false` in `wrangler.jsonc`). |
 | `TOKEN_PAYOUTS_ENABLED` | var | Leave `false` until the token programme has had legal review. |
+| `INFINITUM_GEO_ENABLED` | var | `true` forces geo routing on. `false` forces it off. When unset, the persisted toggle is used. Default off. |
 | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | secret, optional | All three are required before either AWS adapter below turns on. `AWS_SESSION_TOKEN` is optional (temporary credentials). Unset, or set without the adapter's own variable, leaves behavior unchanged. |
 | `SNS_TOPIC_ARN` | var, optional | After a verified Stripe webhook is processed (not on a bad signature, not on a duplicate), publish a minimal id-only notice to this SNS topic. |
 | `CLOUDWATCH_NAMESPACE` | var, optional | Namespace for the three custom metrics below. Standard resolution, no dimensions. |
@@ -70,6 +71,14 @@ Off unless `AWS_REGION` plus access keys are set, and the adapter's own variable
 - `WebhookProcessed`
 - `WebhookFailed`
 - `CheckoutCreated` (subscription, credit, order, licence, and mission Checkout sessions)
+
+### Geo routing (off by default)
+
+Country and site-category annotation for cyber review uses the v2fly `geoip.dat` and `geosite.dat` datasets. Requests stay the same while it is off.
+
+- `npx tsx src/server.ts --geo-routing on` (or `off` / `status`) persists the toggle in `.data/geo-routing.json`. The shipped default in `config/settings.json` is off.
+- `npm run geo:fetch` downloads the pinned datasets into `data/geo/` and checks each file against the official `.sha256sum` asset and `geo-lock.json`. A mismatch stops the script. The binaries are not committed.
+- Attribution is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Loyalsoldier and sing-box builds are not used.
 
 ## Go live
 

@@ -1,6 +1,8 @@
 import type { AwsHooks } from "./aws.js";
 import type { Db } from "./db.js";
 import type { PaymentProvider } from "./payments.js";
+import type { GeoIndex } from "./geo/dat.js";
+import { currentGeo } from "./geo/hook.js";
 import type { CidVerifier } from "./cid.js";
 
 export interface Config {
@@ -18,6 +20,11 @@ export interface Config {
   /** Token (crypto) payouts stay off until counsel signs off on the token programme. */
   tokenPayoutsEnabled: boolean;
   /**
+   * Geo routing (country and site category). Resolved from INFINITUM_GEO_ENABLED,
+   * otherwise the persisted toggle. Default off, and absent means off.
+   */
+  geoEnabled?: boolean;
+  /**
    * Standard reCAPTCHA secret (v2/v3 siteverify, not Enterprise). When unset,
    * public signup is not challenged.
    */
@@ -34,6 +41,8 @@ export interface Ctx {
   pending?: Promise<void>[];
   /** Verifies Cumulus ID access tokens so product apps can call the customer API as the signed-in user. */
   cid?: CidVerifier;
+  /** Loaded v2fly datasets, only when geo routing is on. */
+  geo?: GeoIndex;
 }
 
 export class AppError extends Error {
@@ -44,6 +53,10 @@ export const fail = (status: number, code: string, message: string): never => { 
 
 export async function audit(db: Db, orgId: string | null, actor: string, action: string, detail: unknown = {}) {
   const { newId } = await import("./db.js");
+  const geo = currentGeo();
+  const payload = geo && detail && typeof detail === "object" && !Array.isArray(detail)
+    ? { ...(detail as Record<string, unknown>), geo: { country: geo.country, host: geo.host, categories: geo.categories } }
+    : detail;
   await db.query("insert into audit_log (id, org_id, actor, action, detail) values ($1,$2,$3,$4,$5)",
-    [newId("aud"), orgId, actor, action, JSON.stringify(detail)]);
+    [newId("aud"), orgId, actor, action, JSON.stringify(payload)]);
 }
