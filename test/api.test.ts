@@ -312,6 +312,27 @@ describe("contracts, licences, referrals", () => {
     await webhook({ kind: "invoice.paid", invoiceId: "in_r", customerId: `cus_${referred.orgId}`, amountCents: 9900, metadata: {} } as any);
     expect((await call("GET", "/v1/earnings", partner.apiKey)).body.pendingCents).toBe(1980);
   });
+
+  it("reverses the referral commission when the referred invoice is refunded, once per refund", async () => {
+    const partner = await signup("Partner2");
+    await call("POST", "/v1/referral-codes", partner.apiKey, { code: "fabric-1" });
+    const referred = await signup("Ref2", "business", "FABRIC-1");
+    await call("POST", "/v1/billing/portal", referred.apiKey);
+    await webhook({ kind: "invoice.paid", invoiceId: "in_s", customerId: `cus_${referred.orgId}`, amountCents: 10000, metadata: {}, paymentIntentId: "pi_inv" } as any);
+    const earned = (await call("GET", "/v1/earnings", partner.apiKey)).body.pendingCents;
+    expect(earned).toBe(2000);
+
+    const half = await webhook({ kind: "charge.refunded", paymentIntentId: "pi_inv", amountCents: 5000 } as any);
+    expect(half.refund).toMatchObject({ applied: true, purpose: "invoice", referralReversedCents: 1000 });
+    expect((await webhook({ kind: "charge.refunded", paymentIntentId: "pi_inv", amountCents: 5000 } as any)).refund.applied).toBe(false);
+    await webhook({ kind: "charge.refunded", paymentIntentId: "pi_inv", amountCents: 10000 } as any);
+    const e = (await call("GET", "/v1/earnings", partner.apiKey)).body;
+    expect(e.availableCents + e.pendingCents).toBe(0);
+
+    // An invoice whose payment is unknown still works as before; its refund is just unmatched.
+    await webhook({ kind: "invoice.paid", invoiceId: "in_t", customerId: `cus_${referred.orgId}`, amountCents: 100, metadata: {} } as any);
+    expect((await webhook({ kind: "charge.refunded", paymentIntentId: "pi_unknown", amountCents: 100 } as any)).refund.reason).toBe("unmatched");
+  });
 });
 
 describe("refunds and disputes", () => {

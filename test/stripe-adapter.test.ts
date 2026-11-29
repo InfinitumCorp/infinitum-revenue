@@ -203,9 +203,36 @@ describe("StripePayments webhooks", () => {
     expect((await parse(ev("checkout.session.completed", { ...paid, mode: "subscription" }))).kind).toBe("ignored");
   });
 
+  it("finds the payment intent behind a paid invoice, inline or by listing its payments", async () => {
+    const { stripe: s2, reqs } = fakeStripe({ "GET /v1/invoice_payments": () => list([
+      { status: "canceled", payment: { type: "payment_intent", payment_intent: "pi_old" } },
+      { status: "paid", payment: { type: "payment_intent", payment_intent: "pi_listed" } },
+    ]) });
+    const p2 = new StripePayments(s2, secret);
+    const go = async (o: any) => { const payload = JSON.stringify(ev("invoice.paid", o));
+      return p2.parseWebhook(payload, s2.webhooks.generateTestHeaderString({ payload, secret })); };
+    expect(await go({ id: "in_a", customer: "c", amount_paid: 100,
+      payments: { data: [{ status: "paid", payment: { payment_intent: { id: "pi_inline" } } }] } })).toMatchObject({ paymentIntentId: "pi_inline" });
+    expect(reqs).toHaveLength(0);
+    expect(await go({ id: "in_b", customer: "c", amount_paid: 100 })).toMatchObject({ paymentIntentId: "pi_listed" });
+    expect(reqs[0].query.get("invoice")).toBe("in_b");
+    expect(reqs[0].query.get("status")).toBe("paid");
+    // Zero-amount invoices have no payment; nothing is looked up.
+    expect((await go({ id: "in_c", customer: "c", amount_paid: 0 }) as any).paymentIntentId).toBeUndefined();
+    expect(reqs).toHaveLength(1);
+  });
+
+  it("still parses a paid invoice when the payment lookup fails", async () => {
+    const { stripe: s3 } = fakeStripe({});
+    const p3 = new StripePayments(s3, secret);
+    const payload = JSON.stringify(ev("invoice.paid", { id: "in_x", customer: "c", amount_paid: 100, metadata: {} }));
+    const out = await p3.parseWebhook(payload, s3.webhooks.generateTestHeaderString({ payload, secret }));
+    expect(out).toMatchObject({ kind: "invoice.paid", invoiceId: "in_x", paymentIntentId: undefined });
+  });
+
   it("maps invoices, refunds and lost disputes", async () => {
-    expect(await parse(ev("invoice.paid", { id: "in_1", customer: "cus_1", amount_paid: 900, metadata: { milestone_id: "m" } })))
-      .toMatchObject({ kind: "invoice.paid", invoiceId: "in_1", customerId: "cus_1", amountCents: 900, metadata: { milestone_id: "m" } });
+    expect(await parse(ev("invoice.paid", { id: "in_1", customer: "cus_1", amount_paid: 0, metadata: { milestone_id: "m" } })))
+      .toMatchObject({ kind: "invoice.paid", invoiceId: "in_1", customerId: "cus_1", amountCents: 0, metadata: { milestone_id: "m" } });
     expect(await parse(ev("invoice.payment_failed", { id: "in_2", customer: "cus_1",
       parent: { subscription_details: { subscription: "sub_9" } } }))).toMatchObject({ kind: "invoice.failed", providerSubscriptionId: "sub_9" });
     expect(await parse(ev("invoice.payment_failed", { id: "in_3", customer: "cus_1", subscription: "sub_legacy" })))

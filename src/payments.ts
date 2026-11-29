@@ -11,7 +11,9 @@ export type PaymentEvent =
   | { kind: "subscription.updated"; eventId: string; providerSubscriptionId: string; orgId: string; planId: string;
       status: string; quantity: number; periodStart: Date | null; periodEnd: Date | null; cancelAtPeriodEnd: boolean }
   | { kind: "checkout.completed"; eventId: string; sessionId: string; paymentIntentId?: string; purpose: string; ref: string; orgId: string; amountCents: number }
-  | { kind: "invoice.paid"; eventId: string; invoiceId: string; customerId: string; amountCents: number; metadata: Record<string, string> }
+  /** paymentIntentId is the payment that settled the invoice, when known; refunds are matched against it. */
+  | { kind: "invoice.paid"; eventId: string; invoiceId: string; customerId: string; amountCents: number; metadata: Record<string, string>;
+      paymentIntentId?: string }
   | { kind: "invoice.failed"; eventId: string; invoiceId: string; customerId: string; providerSubscriptionId?: string }
   /** amountCents is the CUMULATIVE amount refunded on the payment so far. */
   | { kind: "charge.refunded"; eventId: string; paymentIntentId: string; amountCents: number }
@@ -165,6 +167,26 @@ export class StripePayments implements PaymentProvider {
     return { id: r.id };
   }
 
+  /**
+   * The PaymentIntent that paid an invoice. Invoices no longer carry payment_intent directly; it lives on
+   * the invoice's payments, which webhooks only include when expanded, so fall back to listing them.
+   * Best-effort: an unknown intent only means a later refund is logged as unmatched.
+   */
+  private async invoicePaymentIntent(invoice: any): Promise<string | undefined> {
+    const pick = (list: any[] | undefined) => {
+      const p = list?.find((x) => x.status === "paid")?.payment?.payment_intent;
+      return typeof p === "string" ? p : p?.id;
+    };
+    const inline = pick(invoice.payments?.data) ?? (typeof invoice.payment_intent === "string" ? invoice.payment_intent : undefined);
+    if (inline || !invoice.id || !(invoice.amount_paid > 0)) return inline;
+    try {
+      return pick((await this.stripe.invoicePayments.list({ invoice: invoice.id, status: "paid", limit: 10 })).data);
+    } catch (err) {
+      console.error("invoice payment lookup failed", invoice.id, err);
+      return undefined;
+    }
+  }
+
   async parseWebhook(rawBody: string, signature: string | undefined): Promise<PaymentEvent> {
     if (!signature) throw new Error("missing stripe-signature");
     const e = await this.stripe.webhooks.constructEventAsync(rawBody, signature, this.webhookSecret);
@@ -191,7 +213,7 @@ export class StripePayments implements PaymentProvider {
           ref: o.metadata?.ref, orgId: o.metadata?.org_id, amountCents: o.amount_total ?? 0 };
       case "invoice.paid":
         return { kind: "invoice.paid", eventId: e.id, invoiceId: o.id, customerId: o.customer,
-          amountCents: o.amount_paid ?? 0, metadata: o.metadata ?? {} };
+          amountCents: o.amount_paid ?? 0, metadata: o.metadata ?? {}, paymentIntentId: await this.invoicePaymentIntent(o) };
       case "invoice.payment_failed":
         return { kind: "invoice.failed", eventId: e.id, invoiceId: o.id, customerId: o.customer,
           providerSubscriptionId: o.parent?.subscription_details?.subscription ?? o.subscription };

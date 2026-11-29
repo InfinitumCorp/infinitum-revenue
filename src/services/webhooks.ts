@@ -28,6 +28,9 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
         if (e.metadata.order_id) await markOrderBalancePaid(db, e.metadata.order_id);
         const [org] = await db.query("select id from orgs where provider_customer_id=$1", [e.customerId]);
         if (org && e.amountCents > 0) await applyReferralCommission(db, org.id, e.invoiceId, e.amountCents);
+        // Recorded so a refund of the invoice (subscription, milestone or order balance) is matched, not orphaned.
+        if (org && e.amountCents > 0)
+          await recordPayment(db, { paymentIntentId: e.paymentIntentId, orgId: org.id, purpose: "invoice", ref: e.invoiceId, amountCents: e.amountCents });
         break;
       }
       case "invoice.failed":

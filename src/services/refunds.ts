@@ -5,6 +5,7 @@
  *   licence → the contributor's share is reversed pro rata; a full refund also ends the licence
  *   order   → a full refund marks the order refunded
  *   mission → a full refund cancels an open mission; contributors keep rewards for accepted work
+ *   invoice → a referral commission earned on the invoice is reversed pro rata
  * Payouts already sent are not clawed back from bank accounts: a reversal makes the earnings
  * balance negative and is recovered from future earnings.
  */
@@ -56,6 +57,15 @@ export async function applyRefund(db: Db, a: { paymentIntentId: string; cumulati
           on conflict (source, ref) do nothing`, [newId("ern"), l.contributor_org_id, -reverse, ref]);
       if (full) await db.query("update asset_licences set status='refunded' where id=$1", [l.id]);
       detail.contributorReversedCents = reverse;
+      break;
+    }
+    case "invoice": {
+      const [c] = await db.query("select org_id, delta_cents from earnings_ledger where source='referral' and ref=$1", [p.ref]);
+      const reverse = c ? Math.floor(Number(c.delta_cents) * share) : 0;
+      if (reverse > 0)
+        await db.query(`insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)
+          on conflict (source, ref) do nothing`, [newId("ern"), c.org_id, -reverse, ref]);
+      detail.referralReversedCents = reverse;
       break;
     }
     case "order":
