@@ -3,6 +3,9 @@
  * test/openapi.test.ts fails when a registered route is missing here or a listed one doesn't exist.
  */
 
+import { z } from "zod";
+import { BODIES, QUERIES } from "./api-schemas.js";
+
 type Auth = "none" | "org" | "admin" | "webhook" | "cron";
 type Op = [method: "get" | "post" | "delete", path: string, tag: string, auth: Auth, summary: string];
 
@@ -86,13 +89,31 @@ const SECURITY: Record<Auth, Record<string, string[]>[] | undefined> = {
 
 export const OPENAPI_OPERATIONS = OPS.map(([method, path]) => ({ method, path }));
 
+/** Routes that validate with another route's schema. */
+const SAME_BODY: Record<string, string> = { "POST /v1/admin/orgs/{id}/usage": "POST /v1/usage" };
+
+const jsonSchema = (s: z.ZodTypeAny) => {
+  const { $schema: _drop, ...rest } = z.toJSONSchema(s, { io: "input", unrepresentable: "any" }) as Record<string, unknown>;
+  return rest;
+};
+
+function queryParams(s: z.ZodTypeAny) {
+  const js = jsonSchema(s) as { properties?: Record<string, unknown>; required?: string[] };
+  return Object.entries(js.properties ?? {}).map(([name, schema]) => ({ name, in: "query", required: !!js.required?.includes(name), schema }));
+}
+
 export function openApiDocument(serverUrl?: string) {
   const paths: Record<string, Record<string, unknown>> = {};
   for (const [method, path, tag, auth, summary] of OPS) {
-    const params = [...path.matchAll(/\{(\w+)\}/g)].map((m) => ({ name: m[1], in: "path", required: true, schema: { type: "string" } }));
+    const key = `${method.toUpperCase()} ${path}`;
+    const bodySchema = (BODIES as Record<string, z.ZodTypeAny>)[SAME_BODY[key] ?? key];
+    const querySchema = (QUERIES as Record<string, z.ZodTypeAny>)[key];
+    const params: Record<string, unknown>[] = [...path.matchAll(/\{(\w+)\}/g)].map((m) => ({ name: m[1], in: "path", required: true, schema: { type: "string" } }));
+    if (querySchema) params.push(...queryParams(querySchema));
     (paths[path] ??= {})[method] = {
       tags: [tag], summary, security: SECURITY[auth],
       ...(params.length ? { parameters: params } : {}),
+      ...(bodySchema ? { requestBody: { required: true, content: { "application/json": { schema: jsonSchema(bodySchema) } } } } : {}),
       responses: {
         "2XX": { description: "Success" },
         default: { description: "Error", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },

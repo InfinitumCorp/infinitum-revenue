@@ -5,7 +5,7 @@ import { z, ZodError } from "zod";
 import { AppError, fail, type Ctx } from "./context.js";
 import { paymentNotice } from "./aws.js";
 import { clientIp, recaptchaToken, verifyRecaptcha } from "./recaptcha.js";
-import { CREDIT_PACKS, HARDWARE, MARKETPLACES, METERS, PRODUCTS } from "./catalog.js";
+import { CREDIT_PACKS, HARDWARE, MARKETPLACES, METERS } from "./catalog.js";
 import * as billing from "./services/billing.js";
 import * as commerce from "./services/commerce.js";
 import * as market from "./services/marketplace.js";
@@ -18,11 +18,10 @@ import * as keys from "./services/keys.js";
 import { geoMiddleware } from "./geo/hook.js";
 import { looksLikeJwt } from "./cid.js";
 import { openApiDocument } from "./openapi.js";
+import { BODIES, QUERIES } from "./api-schemas.js";
 
 type Env = { Variables: { org: billing.Org; auth: keys.Auth } };
 
-const kind = z.enum(["individual", "business", "government", "military"]);
-const product = z.enum(PRODUCTS);
 
 export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}) {
   // @conjure: live Conjure forecasts for an org (CONJURE_URL + CONJURE_PRODUCT_KEY).
@@ -121,8 +120,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   // Challenged only when RECAPTCHA_SECRET_KEY is set (standard siteverify, not Enterprise).
   app.post("/v1/signup", async (c) => {
     const raw = await c.req.json().catch(() => ({}));
-    const b = z.object({ name: z.string().min(1).max(200), email: z.email().optional(), kind: kind.default("business"),
-      referralCode: z.string().max(32).optional() }).parse(raw);
+    const b = BODIES["POST /v1/signup"].parse(raw);
     const verdict = await verifyRecaptcha({
       secret: ctx.config.recaptchaSecretKey,
       token: recaptchaToken(c.req.header("x-recaptcha-token"), raw),
@@ -148,7 +146,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
 
   app.get("/v1/licences/public-key", (c) => c.text(contracts.licencePublicKeyPem(ctx)));
   app.post("/v1/licences/verify", async (c) => {
-    const b = await body(c, z.object({ token: z.string().min(10) }));
+    const b = await body(c, BODIES["POST /v1/licences/verify"]);
     return c.json(await contracts.verifyLicence(ctx, b.token));
   });
 
@@ -156,7 +154,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   app.get("/v1/drop", async (c) => c.json(await drop.dropStatus(db)));
   app.get("/v1/drop/wallets/:wallet", async (c) => c.json(await drop.lookup(db, c.req.param("wallet"))));
   app.post("/v1/drop/registrations", async (c) => {
-    const b = await body(c, z.object({ wallet: z.string().min(32).max(44), picks: z.array(z.enum(drop.TICKERS)).min(1).max(drop.TICKERS.length) }));
+    const b = await body(c, BODIES["POST /v1/drop/registrations"]);
     const ip = c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
     const r = await drop.register(ctx, { ...b, ip });
     return c.json(r, r.created ? 201 : 200);
@@ -167,7 +165,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   admin.use("*", requireAdmin);
 
   admin.post("/orgs/:id/approve", async (c) => {
-    const b = await body(c, z.object({ products: z.array(product).min(1) }));
+    const b = await body(c, BODIES["POST /v1/admin/orgs/{id}/approve"]);
     const [o] = await db.query(`update orgs set approved_products = (select array(select distinct unnest(approved_products || $2::text[])))
       where id=$1 returning id, approved_products`, [c.req.param("id"), b.products]);
     return o ? c.json(o) : fail(404, "org_not_found", "Organisation not found");
@@ -176,8 +174,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   // Product backends gate features server to server, with the same answer the app gets from /v1/me/entitlements.
   admin.get("/orgs/:id/entitlements", async (c) => c.json(await billing.entitlements(db, await billing.getOrg(db, c.req.param("id")))));
   admin.post("/orgs/:id/credits", async (c) => {
-    const b = await body(c, z.object({ deltaCents: z.number().int().min(-10_000_000).max(10_000_000), reason: z.enum(["promo", "adjustment"]),
-      ref: z.string().min(1).max(200), note: z.string().max(500).optional() }));
+    const b = await body(c, BODIES["POST /v1/admin/orgs/{id}/credits"]);
     return c.json(await billing.adjustCredits(db, c.req.param("id"), b));
   });
   admin.post("/orgs/:id/verify-defense", async (c) => {
@@ -187,12 +184,11 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   // Product backends report usage on behalf of an org with the platform key.
   admin.post("/orgs/:id/usage", async (c) => {
     const org = await billing.getOrg(db, c.req.param("id"));
-    return c.json(await billing.recordUsage(ctx, org, await body(c, usageBody)));
+    return c.json(await billing.recordUsage(ctx, org, await body(c, BODIES["POST /v1/usage"])));
   });
 
   admin.post("/engagements", async (c) => {
-    const b = await body(c, z.object({ orgId: z.string(), practice: z.string(), title: z.string().min(1), confidential: z.boolean().optional(),
-      milestones: z.array(z.object({ title: z.string().min(1), amountCents: z.number().int(), dueDays: z.number().int().min(0).max(120).optional() })).min(1).max(999) }));
+    const b = await body(c, BODIES["POST /v1/admin/engagements"]);
     return c.json(await contracts.createEngagement(ctx, b), 201);
   });
   admin.post("/milestones/:id/invoice", async (c) => c.json(await contracts.invoiceMilestone(ctx, c.req.param("id"))));
@@ -200,8 +196,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   admin.post("/orders/:id/fulfil", async (c) => c.json(await commerce.markOrderFulfilled(ctx, c.req.param("id"))));
 
   admin.post("/licences", async (c) => {
-    const b = await body(c, z.object({ orgId: z.string(), product, edition: z.string(), seats: z.number().int().min(1),
-      days: z.number().int().min(1).max(3650), deviceFingerprint: z.string().optional() }));
+    const b = await body(c, BODIES["POST /v1/admin/licences"]);
     return c.json(await contracts.issueLicence(ctx, b), 201);
   });
   admin.delete("/licences/:id", async (c) => c.json({ revoked: (await contracts.revokeLicence(db, c.req.param("id"))).length === 1 }));
@@ -238,107 +233,100 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   // API keys: admin keys or the account owner (Cumulus ID) manage them; secrets are shown once, on creation.
   v1.get("/me/api-keys", async (c) => c.json(await keys.listKeys(db, c.get("org"), c.get("auth"))));
   v1.post("/me/api-keys", async (c) => {
-    const b = await body(c, z.object({ role: z.enum(["admin", "member"]).default("member") }));
+    const b = await body(c, BODIES["POST /v1/me/api-keys"]);
     return c.json(await keys.createKey(db, c.get("org"), c.get("auth"), b.role), 201);
   });
   v1.delete("/me/api-keys/:id", async (c) => c.json(await keys.revokeKey(db, c.get("org"), c.get("auth"), c.req.param("id"))));
 
   v1.post("/me/org", async (c) => {
-    const b = await body(c, z.object({ name: z.string().min(1).max(200).optional(), kind: z.enum(["individual", "business"]).optional() }));
+    const b = await body(c, BODIES["POST /v1/me/org"]);
     const o = await billing.updateOwnOrg(db, c.get("org"), b);
     return c.json({ id: o.id, name: o.name, kind: o.kind });
   });
 
   v1.post("/subscriptions/checkout", async (c) => {
-    const b = await body(c, z.object({ planId: z.string(), quantity: z.number().int().min(1).max(10000).default(1),
-      returnUrl: z.string().max(2000).optional() }));
+    const b = await body(c, BODIES["POST /v1/subscriptions/checkout"]);
     return c.json(await billing.startSubscriptionCheckout(ctx, c.get("org"), b.planId, b.quantity, b.returnUrl));
   });
 
   v1.post("/billing/portal", async (c) => {
-    const b = await body(c, z.object({ returnUrl: z.string().max(2000).optional() }));
+    const b = await body(c, BODIES["POST /v1/billing/portal"]);
     const returnUrl = billing.portalReturnUrl(ctx, b.returnUrl);
     const org = c.get("org");
     const cid = await billing.ensureCustomerId(ctx, org);
     return c.json({ url: await ctx.pay.billingPortal(cid, returnUrl) });
   });
 
-  const usageBody = z.object({ meter: z.string(), quantity: z.number().positive(), idempotencyKey: z.string().min(1).max(200) });
-  v1.post("/usage", async (c) => c.json(await billing.recordUsage(ctx, c.get("org"), await body(c, usageBody))));
+  v1.post("/usage", async (c) => c.json(await billing.recordUsage(ctx, c.get("org"), await body(c, BODIES["POST /v1/usage"]))));
 
-  const pageQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50), before: z.string().max(64).optional() });
   v1.get("/usage", async (c) => {
-    const q = pageQuery.extend({ meter: z.string().max(100).optional() }).parse(c.req.query());
+    const q = QUERIES["GET /v1/usage"].parse(c.req.query());
     return c.json(await billing.usageHistory(db, c.get("org").id, q));
   });
-  v1.get("/credits", async (c) => c.json(await billing.creditHistory(db, c.get("org").id, pageQuery.parse(c.req.query()))));
+  v1.get("/credits", async (c) => c.json(await billing.creditHistory(db, c.get("org").id, QUERIES["GET /v1/credits"].parse(c.req.query()))));
 
   v1.post("/credits/checkout", async (c) => {
-    const b = await body(c, z.object({ packId: z.string(), returnUrl: z.string().max(2000).optional() }));
+    const b = await body(c, BODIES["POST /v1/credits/checkout"]);
     return c.json(await billing.startCreditTopup(ctx, c.get("org"), b.packId, b.returnUrl));
   });
 
   v1.post("/orders", async (c) => {
-    const b = await body(c, z.object({ items: z.array(z.object({ sku: z.string(), quantity: z.number().int().min(1).max(1000) })).min(1),
-      shipping: z.record(z.string(), z.unknown()).optional(), returnUrl: z.string().max(2000).optional() }));
+    const b = await body(c, BODIES["POST /v1/orders"]);
     return c.json(await commerce.createOrder(ctx, c.get("org"), b), 201);
   });
   v1.get("/orders", async (c) => c.json(await commerce.listOrders(db, c.get("org").id)));
   v1.get("/orders/:id", async (c) => c.json(await commerce.getOrder(db, c.get("org").id, c.req.param("id"))));
 
   v1.post("/consents", async (c) => {
-    const b = await body(c, z.object({ product, purpose: z.string().default("data_licensing") }));
+    const b = await body(c, BODIES["POST /v1/consents"]);
     return c.json(await market.grantConsent(db, c.get("org"), b.product, b.purpose), 201);
   });
   v1.delete("/consents/:product", async (c) =>
     c.json(await market.withdrawConsent(db, c.get("org"), c.req.param("product"), c.req.query("purpose") ?? "data_licensing")));
 
   v1.post("/marketplace/assets", async (c) => {
-    const b = await body(c, z.object({ product, title: z.string().min(1).max(200), description: z.string().max(5000).optional(),
-      permittedUses: z.array(z.string().min(1)).min(1), priceCents: z.number().int(), contentHash: z.string().min(16),
-      expiresAt: z.iso.datetime().optional() }));
+    const b = await body(c, BODIES["POST /v1/marketplace/assets"]);
     return c.json(await market.listAsset(db, c.get("org"), b), 201);
   });
   v1.get("/marketplace/:product/assets", async (c) => c.json(await market.browseAssets(db, c.req.param("product"))));
   v1.post("/marketplace/assets/:id/licence", async (c) => {
-    const b = await body(c, z.object({ use: z.string(), returnUrl: z.string().max(2000).optional() }));
+    const b = await body(c, BODIES["POST /v1/marketplace/assets/{id}/licence"]);
     return c.json(await market.buyLicence(ctx, c.get("org"), c.req.param("id"), b.use, b.returnUrl));
   });
 
   v1.post("/missions", async (c) => {
-    const b = await body(c, z.object({ product, title: z.string().min(1), brief: z.string().min(1), permittedUse: z.string(),
-      rewardCents: z.number().int(), slots: z.number().int(), returnUrl: z.string().max(2000).optional() }));
+    const b = await body(c, BODIES["POST /v1/missions"]);
     return c.json(await market.createMission(ctx, c.get("org"), b), 201);
   });
   v1.get("/marketplace/:product/missions", async (c) => c.json(await market.openMissions(db, c.req.param("product"))));
   // Registered before /missions/:id/... so "mine" is never read as a mission id.
   v1.get("/missions/mine", async (c) => c.json(await market.myMissions(db, c.get("org").id)));
   v1.get("/missions/:id/submissions", async (c) => {
-    const q = z.object({ status: z.enum(["submitted", "accepted", "rejected"]).optional() }).parse(c.req.query());
+    const q = QUERIES["GET /v1/missions/{id}/submissions"].parse(c.req.query());
     return c.json(await market.missionSubmissions(db, c.get("org"), c.req.param("id"), q.status));
   });
   v1.get("/submissions/mine", async (c) => c.json(await market.mySubmissions(db, c.get("org").id)));
   v1.get("/marketplace/licences", async (c) => c.json(await market.myLicences(db, c.get("org").id)));
   v1.get("/marketplace/assets/mine", async (c) => c.json(await market.myAssets(db, c.get("org").id)));
   v1.post("/missions/:id/submissions", async (c) => {
-    const b = await body(c, z.object({ assetId: z.string() }));
+    const b = await body(c, BODIES["POST /v1/missions/{id}/submissions"]);
     return c.json(await market.submitToMission(db, c.get("org"), c.req.param("id"), b.assetId), 201);
   });
   v1.post("/submissions/:id/review", async (c) => {
-    const b = await body(c, z.object({ accept: z.boolean() }));
+    const b = await body(c, BODIES["POST /v1/submissions/{id}/review"]);
     return c.json(await market.reviewSubmission(db, c.get("org"), c.req.param("id"), b.accept));
   });
   v1.post("/missions/:id/cancel", async (c) => c.json(await market.cancelMission(ctx, c.get("org"), c.req.param("id"))));
 
   v1.get("/earnings", async (c) => c.json(await market.earningsBalance(db, c.get("org").id)));
   v1.post("/payout-account", async (c) => {
-    const b = await body(c, z.object({ method: z.enum(["bank", "token"]), walletAddress: z.string().optional(), network: z.string().optional() }));
+    const b = await body(c, BODIES["POST /v1/payout-account"]);
     return c.json(await market.setupPayoutAccount(ctx, c.get("org"), b));
   });
   v1.post("/payouts", async (c) => c.json(await market.requestPayout(ctx, c.get("org"))));
 
   v1.post("/referral-codes", async (c) => {
-    const b = await body(c, z.object({ code: z.string() }));
+    const b = await body(c, BODIES["POST /v1/referral-codes"]);
     return c.json(await contracts.createReferralCode(db, c.get("org"), b.code), 201);
   });
 

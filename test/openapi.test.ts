@@ -3,6 +3,7 @@ import { createApp } from "../src/app.js";
 import { migrate, pgliteDb } from "../src/db.js";
 import { FakePayments } from "../src/payments.js";
 import { OPENAPI_OPERATIONS } from "../src/openapi.js";
+import { BODIES, QUERIES } from "../src/api-schemas.js";
 
 const app = createApp({ db: {} as any, pay: new FakePayments(), config: { publicUrl: "https://x.test", adminApiKey: "", tokenPayoutsEnabled: false } });
 const key = (method: string, path: string) => `${method.toUpperCase()} ${path.replace(/:(\w+)/g, "{$1}")}`;
@@ -17,6 +18,11 @@ describe("OpenAPI document", () => {
     expect(documented.size).toBe(OPENAPI_OPERATIONS.length); // no duplicates
   });
 
+  it("keys every request schema to a documented route", () => {
+    const documented = new Set(OPENAPI_OPERATIONS.map((o) => key(o.method, o.path)));
+    expect([...Object.keys(BODIES), ...Object.keys(QUERIES)].filter((k) => !documented.has(k))).toEqual([]);
+  });
+
   it("is served publicly, with the request's origin as the server", async () => {
     const db = await pgliteDb(); await migrate(db);
     const live = createApp({ db, pay: new FakePayments(), config: { publicUrl: "https://x.test", adminApiKey: "", tokenPayoutsEnabled: false } });
@@ -28,5 +34,11 @@ describe("OpenAPI document", () => {
     expect(doc.paths["/v1/me/api-keys/{id}"].delete.parameters).toEqual([{ name: "id", in: "path", required: true, schema: { type: "string" } }]);
     expect(doc.paths["/v1/usage"].post.security).toEqual([{ orgApiKey: [] }, { cumulusId: [] }]);
     expect(doc.paths["/v1/catalog"].get.security).toEqual([]);
+    const usage = doc.paths["/v1/usage"].post.requestBody.content["application/json"].schema;
+    expect(usage).toMatchObject({ type: "object", required: ["meter", "quantity", "idempotencyKey"] });
+    expect(doc.paths["/v1/admin/orgs/{id}/usage"].post.requestBody.content["application/json"].schema).toEqual(usage);
+    expect(doc.paths["/v1/subscriptions/checkout"].post.requestBody.content["application/json"].schema.properties.quantity.default).toBe(1);
+    expect(doc.paths["/v1/usage"].get.parameters.map((p: any) => p.name)).toEqual(["limit", "before", "meter"]);
+    expect(doc.paths["/v1/catalog"].get.requestBody).toBeUndefined();
   });
 });
