@@ -125,6 +125,8 @@ describe("subscriptions", () => {
     // Once Stripe gives up and cancels it, a new checkout is allowed.
     await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_pd", orgId, planId: "scalvs_pro", status: "canceled",
       quantity: 1, periodStart: null, periodEnd: null, cancelAtPeriodEnd: false } as any);
+    // A failure notice that arrives after the cancellation does not reopen it.
+    await webhook({ kind: "invoice.failed", invoiceId: "in_f2", customerId: "cus_x", providerSubscriptionId: "sub_pd" } as any);
     expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "scalvs_pro" })).status).toBe(200);
   });
 
