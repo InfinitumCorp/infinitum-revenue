@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import Stripe from "stripe";
-import { StripePayments, syncCatalogToStripe, lookupKey, meterLookupKey } from "../src/payments.js";
+import { PaymentOutcomeUnknown, StripePayments, syncCatalogToStripe, lookupKey, meterLookupKey } from "../src/payments.js";
 import { METERS, PLANS } from "../src/catalog.js";
 
 type Req = { method: string; path: string; query: URLSearchParams; form: URLSearchParams; headers: Headers };
@@ -168,6 +168,32 @@ describe("StripePayments adapter", () => {
     expect(await p.refund({ paymentIntentId: "pi_1", amountCents: 500, idempotencyKey: "refund_1" })).toEqual({ id: "re_1" });
     expect(reqs.at(-1)!.headers.get("idempotency-key")).toBe("refund_1");
     expect(reqs.at(-1)!.form.get("payment_intent")).toBe("pi_1");
+  });
+});
+
+describe("StripePayments transfer errors", () => {
+  const transferWith = (status: number, error: any) => {
+    const fetchFn = (async () => new Response(JSON.stringify({ error }), { status, headers: { "content-type": "application/json" } })) as typeof fetch;
+    const stripe = new Stripe("sk_test_fake", { httpClient: Stripe.createFetchHttpClient(fetchFn), maxNetworkRetries: 0 });
+    return new StripePayments(stripe, "w", new Map()).transfer({ destination: "acct_1", amountCents: 100, idempotencyKey: "pay_1" });
+  };
+
+  it("reports 5xx and idempotency conflicts as an unknown outcome", async () => {
+    await expect(transferWith(500, { type: "api_error", message: "boom" })).rejects.toBeInstanceOf(PaymentOutcomeUnknown);
+    await expect(transferWith(409, { type: "idempotency_error", message: "in progress" })).rejects.toBeInstanceOf(PaymentOutcomeUnknown);
+  });
+
+  it("passes definite refusals through", async () => {
+    const err = await transferWith(400, { type: "invalid_request_error", message: "insufficient funds" }).catch((e) => e);
+    expect(err).not.toBeInstanceOf(PaymentOutcomeUnknown);
+    expect(err.message).toContain("insufficient funds");
+  });
+
+  it("treats a network failure as an unknown outcome", async () => {
+    const fetchFn = (async () => { throw new TypeError("fetch failed"); }) as typeof fetch;
+    const stripe = new Stripe("sk_test_fake", { httpClient: Stripe.createFetchHttpClient(fetchFn), maxNetworkRetries: 0 });
+    await expect(new StripePayments(stripe, "w", new Map()).transfer({ destination: "a", amountCents: 1, idempotencyKey: "k" }))
+      .rejects.toBeInstanceOf(PaymentOutcomeUnknown);
   });
 });
 

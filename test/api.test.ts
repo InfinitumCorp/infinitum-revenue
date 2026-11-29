@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { migrate, pgliteDb, type Db } from "../src/db.js";
-import { FakePayments, type PaymentEvent } from "../src/payments.js";
+import { FakePayments, PaymentOutcomeUnknown, type PaymentEvent } from "../src/payments.js";
 import type { Ctx } from "../src/context.js";
 
 const ADMIN = "a".repeat(40);
@@ -274,6 +274,41 @@ describe("data marketplace", () => {
     expect((await call("GET", "/v1/earnings", seller.apiKey)).body.availableCents).toBe(0);
     const [row] = await db.query<{ status: string }>("select status from payouts where org_id=$1", [seller.orgId]);
     expect(row.status).toBe("sent");
+  });
+
+  it("keeps a payout pending when the transfer outcome is unknown, then settles it with the same key", async () => {
+    const seller = await signup("Payee", "individual");
+    await call("POST", "/v1/payout-account", seller.apiKey, { method: "bank" });
+    await db.query(
+      "insert into earnings_ledger (id, org_id, delta_cents, source, ref, available_at) values ($1,$2,$3,'mission',$4, now() - interval '1 day')",
+      ["ern_seed", seller.orgId, 5000, "seed"],
+    );
+    const realTransfer = pay.transfer.bind(pay);
+    const keys: string[] = [];
+    pay.transfer = async (a) => { keys.push(a.idempotencyKey); throw new PaymentOutcomeUnknown("timeout"); };
+    const first = await call("POST", "/v1/payouts", seller.apiKey);
+    expect(first.body).toMatchObject({ amountCents: 5000, status: "pending" });
+    expect((await call("GET", "/v1/earnings", seller.apiKey)).body.availableCents).toBe(0); // not handed back
+
+    // More earnings arrive; the retry still settles only the stuck payout, with its original key.
+    await db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref, available_at) values ('ern_2',$1,3000,'mission','seed2', now() - interval '1 day')", [seller.orgId]);
+    pay.transfer = async (a) => { keys.push(a.idempotencyKey); return realTransfer(a); };
+    const retry = await call("POST", "/v1/payouts", seller.apiKey);
+    expect(retry.body).toMatchObject({ id: first.body.id, amountCents: 5000, status: "sent" });
+    expect(keys).toEqual([first.body.id, first.body.id]);
+    const next = await call("POST", "/v1/payouts", seller.apiKey);
+    expect(next.body).toMatchObject({ amountCents: 3000, status: "sent" });
+    expect(next.body.id).not.toBe(first.body.id);
+
+    // Past Stripe's 24-hour key window a stuck payout is never retried automatically.
+    pay.transfer = async () => { throw new PaymentOutcomeUnknown("timeout"); };
+    await db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref, available_at) values ('ern_3',$1,2500,'mission','seed3', now() - interval '1 day')", [seller.orgId]);
+    const stuck = await call("POST", "/v1/payouts", seller.apiKey);
+    await db.query("update payouts set created_at = now() - interval '2 days' where id=$1", [stuck.body.id]);
+    pay.transfer = realTransfer;
+    const late = await call("POST", "/v1/payouts", seller.apiKey);
+    expect(late.status).toBe(409);
+    expect(late.body.error.code).toBe("payout_under_review");
   });
 
   it("restores earnings when the bank transfer itself fails", async () => {

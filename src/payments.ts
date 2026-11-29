@@ -5,6 +5,24 @@
 import Stripe from "stripe";
 import { METERS, PLANS, HARDWARE, getPlan } from "./catalog.js";
 
+/**
+ * The provider may or may not have carried out the request (network failure, timeout, 5xx).
+ * Callers must not assume it failed: retry with the same idempotency key to learn the outcome.
+ */
+export class PaymentOutcomeUnknown extends Error {
+  constructor(message: string, readonly cause?: unknown) { super(message); this.name = "PaymentOutcomeUnknown"; }
+}
+
+/**
+ * Stripe connection errors, 5xx responses and idempotency conflicts (a concurrent or mismatched
+ * request with the same key) leave the outcome unknown; other 4xx are definite refusals.
+ */
+export function isOutcomeUnknown(err: any): boolean {
+  if (err instanceof PaymentOutcomeUnknown) return true;
+  if (err?.type === "StripeConnectionError" || err?.type === "StripeIdempotencyError") return true;
+  return typeof err?.statusCode === "number" && (err.statusCode >= 500 || err.statusCode === 409);
+}
+
 export interface LineItem { name: string; amountCents: number; quantity: number }
 
 export type PaymentEvent =
@@ -161,10 +179,15 @@ export class StripePayments implements PaymentProvider {
   }
 
   async transfer(a: Parameters<PaymentProvider["transfer"]>[0]) {
-    const t = await this.stripe.transfers.create(
-      { amount: a.amountCents, currency: "usd", destination: a.destination },
-      { idempotencyKey: a.idempotencyKey });
-    return { id: t.id };
+    try {
+      const t = await this.stripe.transfers.create(
+        { amount: a.amountCents, currency: "usd", destination: a.destination },
+        { idempotencyKey: a.idempotencyKey });
+      return { id: t.id };
+    } catch (err) {
+      if (isOutcomeUnknown(err)) throw new PaymentOutcomeUnknown(`transfer ${a.idempotencyKey}: ${(err as Error).message}`, err);
+      throw err;
+    }
   }
 
   async refund(a: Parameters<PaymentProvider["refund"]>[0]) {

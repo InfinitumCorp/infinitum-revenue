@@ -13,6 +13,7 @@ import { type Ctx, fail, audit } from "../context.js";
 import { getMarketplace, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
 import { checkoutUrls, ensureCustomerId, payoutReturnUrl, type Org } from "./billing.js";
 import { paymentFor } from "./refunds.js";
+import { PaymentOutcomeUnknown } from "../payments.js";
 
 const PURPOSE = "data_licensing";
 
@@ -243,6 +244,16 @@ export async function requestPayout(ctx: Ctx, org: Org) {
   if (!acct) fail(400, "no_payout_account", "Set up a payout account first");
   if (acct.method === "token" && !ctx.config.tokenPayoutsEnabled) fail(403, "token_payouts_disabled", "Token payouts are not enabled");
 
+  // A bank payout whose transfer had an unknown outcome is settled first, with the same idempotency
+  // key, so Stripe either returns the transfer it already made or makes it now. Never a second one.
+  // Stripe keeps idempotency keys for 24 hours; past that a retry could pay twice, so an operator checks it.
+  if (acct.method === "bank") {
+    const [stuck] = await ctx.db.query(`select *, created_at > now() - interval '23 hours' as retryable from payouts
+      where org_id=$1 and method='bank' and status='pending' order by created_at limit 1`, [org.id]);
+    if (stuck?.retryable) return sendBankPayout(ctx, org, acct, { id: stuck.id, amountCents: Number(stuck.amount_cents) });
+    if (stuck) fail(409, "payout_under_review", "An earlier payout is being checked with our payments partner. Contact support if it hasn't arrived.");
+  }
+
   const payout = await ctx.db.tx(async (db) => {
     await db.query("select pg_advisory_xact_lock(hashtext($1))", [`payout:${org.id}`]);
     const { availableCents } = await earningsBalance(db, org.id);
@@ -257,6 +268,10 @@ export async function requestPayout(ctx: Ctx, org: Org) {
     // Settled by the on-chain settlement worker (USDC/product token via FIRM Wallet); stays 'pending' until it confirms.
     return { ...payout, status: "pending" };
   }
+  return sendBankPayout(ctx, org, acct, payout);
+}
+
+async function sendBankPayout(ctx: Ctx, org: Org, acct: any, payout: { id: string; amountCents: number }) {
   let sentId: string | undefined;
   try {
     const t = await ctx.pay.transfer({ destination: acct.provider_account_id, amountCents: payout.amountCents, idempotencyKey: payout.id });
@@ -268,6 +283,12 @@ export async function requestPayout(ctx: Ctx, org: Org) {
       // The bank already accepted the transfer. Putting the earnings back would let the same money be paid twice.
       await ctx.db.query("update payouts set status='sent', provider_ref=$2 where id=$1", [payout.id, sentId]).catch(() => {});
       throw err;
+    }
+    if (err instanceof PaymentOutcomeUnknown) {
+      // The money may have left. Keep the payout pending and the earnings debited; the next
+      // payout request retries this transfer with the same key.
+      console.error("payout outcome unknown; will retry with the same key", payout.id, err);
+      return { ...payout, status: "pending" };
     }
     await ctx.db.query("update payouts set status='failed' where id=$1", [payout.id]);
     await ctx.db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)", [newId("ern"), org.id, payout.amountCents, payout.id]);
