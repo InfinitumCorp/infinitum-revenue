@@ -205,13 +205,17 @@ export async function upsertSubscription(db: Db, e: {
 }) {
   const plan = getPlan(e.planId);
   if (!plan || !e.orgId) return; // not one of ours
+  // Stripe does not deliver events in order. A canceled or expired subscription never comes back
+  // (a re-subscribe is a new subscription id), so a late "updated" event must not revive it.
   await db.query(
     `insert into subscriptions (id, org_id, plan_id, product, status, quantity, provider_subscription_id,
        current_period_start, current_period_end, cancel_at_period_end, updated_at)
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
      on conflict (provider_subscription_id) do update set plan_id=excluded.plan_id, product=excluded.product,
        status=excluded.status, quantity=excluded.quantity, current_period_start=excluded.current_period_start,
-       current_period_end=excluded.current_period_end, cancel_at_period_end=excluded.cancel_at_period_end, updated_at=now()`,
+       current_period_end=excluded.current_period_end, cancel_at_period_end=excluded.cancel_at_period_end, updated_at=now()
+     where subscriptions.status not in ('canceled','incomplete_expired')
+        or excluded.status in ('canceled','incomplete_expired')`,
     [newId("sub"), e.orgId, plan.id, plan.product, e.status, e.quantity, e.providerSubscriptionId,
      e.periodStart, e.periodEnd, e.cancelAtPeriodEnd]);
 }

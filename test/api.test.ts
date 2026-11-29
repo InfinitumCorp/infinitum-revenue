@@ -114,6 +114,26 @@ describe("subscriptions", () => {
     expect(report.body.recurring.byProduct.scalvs).toBe(2900);
   });
 
+  it("a late, out-of-order subscription update does not revive a canceled subscription", async () => {
+    const { apiKey, orgId } = await signup("Late");
+    const sub = { kind: "subscription.updated", providerSubscriptionId: "sub_late", orgId, planId: "scalvs_pro", status: "active",
+      quantity: 1, periodStart: new Date(Date.now() - 864e5), periodEnd: new Date(Date.now() + 864e5 * 29), cancelAtPeriodEnd: false };
+    await webhook(sub as any);
+    await webhook({ ...sub, quantity: 2 } as any);
+    let [row] = await db.query("select status, quantity from subscriptions where provider_subscription_id='sub_late'");
+    expect(row).toMatchObject({ status: "active", quantity: 2 });
+
+    await webhook({ ...sub, status: "canceled" } as any);
+    await webhook({ ...sub, status: "active", cancelAtPeriodEnd: true } as any); // delivered late
+    [row] = await db.query("select status from subscriptions where provider_subscription_id='sub_late'");
+    expect(row.status).toBe("canceled");
+    const scalvs = (await call("GET", "/v1/me/entitlements", apiKey)).body.products.find((p: any) => p.product === "scalvs");
+    expect(scalvs.plan).not.toBe("scalvs_pro");
+    // A fresh subscription after cancelling is a new Stripe id and goes through.
+    await webhook({ ...sub, providerSubscriptionId: "sub_again" } as any);
+    expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "scalvs_pro" })).status).toBe(409);
+  });
+
   it("enforces channels: sales-assisted needs approval, contract plans never self-serve, kinds are respected", async () => {
     const { apiKey, orgId } = await signup("Bank");
     expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "eidetic_enterprise" })).body.error.code).toBe("approval_required");

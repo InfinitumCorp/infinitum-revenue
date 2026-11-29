@@ -224,10 +224,11 @@ export async function syncCatalogToStripe(stripe: Stripe, log = console.log) {
       log(`meter created ${m.id}`);
     }
     const key = meterLookupKey(m.id);
-    const found = await stripe.prices.list({ lookup_keys: [key], limit: 1 });
+    // Checkout only resolves active prices, so an archived one must be replaced (taking over its lookup key).
+    const found = await stripe.prices.list({ lookup_keys: [key], active: true, limit: 1 });
     if (!found.data.length) {
       await stripe.prices.create({
-        lookup_key: key, currency: "usd", unit_amount_decimal: Stripe.Decimal.from(String(m.unitPriceCents)),
+        lookup_key: key, transfer_lookup_key: true, currency: "usd", unit_amount_decimal: Stripe.Decimal.from(String(m.unitPriceCents)),
         recurring: { interval: "month", usage_type: "metered", meter: meter.id },
         product_data: { name: `${productLabel(m.product)} overage · ${m.unit}`, metadata: { meter: m.id } },
       });
@@ -236,7 +237,7 @@ export async function syncCatalogToStripe(stripe: Stripe, log = console.log) {
   }
   for (const p of PLANS.filter((p) => p.channel !== "contract")) {
     const key = lookupKey(p.id);
-    const found = await stripe.prices.list({ lookup_keys: [key], limit: 1 });
+    const found = await stripe.prices.list({ lookup_keys: [key], active: true, limit: 1 });
     if (found.data.length && found.data[0].unit_amount === p.priceCents) continue;
     await stripe.prices.create({
       lookup_key: key, transfer_lookup_key: true, currency: "usd", unit_amount: p.priceCents,
