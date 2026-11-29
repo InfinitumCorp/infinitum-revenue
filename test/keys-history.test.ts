@@ -178,3 +178,21 @@ describe("operator credit adjustments and org summary", () => {
     expect((await call("GET", "/v1/admin/orgs/org_missing", ADMIN)).status).toBe(404);
   });
 });
+
+describe("free trials", () => {
+  it("are offered once per org and product", async () => {
+    const pay = ctx.pay as FakePayments;
+    const { apiKey, orgId } = await signup("Ada", "individual");
+    const checkout = async () => {
+      expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "scalvs_pro" })).status).toBe(200);
+      return [...pay.calls].reverse().find((c) => c.op === "subscriptionCheckout")!.args;
+    };
+    expect((await checkout()).trialDays).toBe(14);
+    await webhook({ kind: "subscription.updated", orgId, planId: "scalvs_pro", status: "canceled", quantity: 1, providerSubscriptionId: "sub_t",
+      periodStart: null, periodEnd: null, cancelAtPeriodEnd: false });
+    expect((await checkout()).trialDays).toBeUndefined();
+    // Another product still gets its own trial.
+    expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "cndctr_pro" })).status).toBe(200);
+    expect([...pay.calls].reverse().find((c) => c.op === "subscriptionCheckout")!.args.trialDays).toBe(14);
+  });
+});

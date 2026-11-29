@@ -221,11 +221,14 @@ export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: stri
   if (!plan.perSeat && quantity !== 1) fail(400, "bad_quantity", "This plan is not sold per seat");
   if (await activeSubscription(ctx.db, org.id, plan.product))
     fail(409, "already_subscribed", "Already subscribed to this product. Use the billing portal to change plans.");
+  // One free trial per org and product: an org that has subscribed before (in any state) pays from day one.
+  const [before] = plan.trialDays ? await ctx.db.query("select 1 from subscriptions where org_id=$1 and product=$2 limit 1", [org.id, plan.product]) : [];
+  const trialDays = before ? undefined : plan.trialDays;
   const cid = await customerId(ctx, org);
   const session = await ctx.pay.subscriptionCheckout({
-    customerId: cid, orgId: org.id, planId: plan.id, quantity, trialDays: plan.trialDays, ...urls,
+    customerId: cid, orgId: org.id, planId: plan.id, quantity, trialDays, ...urls,
   });
-  await audit(ctx.db, org.id, org.id, "subscription.checkout_started", { planId, quantity });
+  await audit(ctx.db, org.id, org.id, "subscription.checkout_started", { planId, quantity, trialDays: trialDays ?? 0 });
   return session;
 }
 
