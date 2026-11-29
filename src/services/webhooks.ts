@@ -4,7 +4,7 @@ import type { PaymentEvent } from "../payments.js";
 import { applyCreditTopup, upsertSubscription } from "./billing.js";
 import { markOrderBalancePaid, markOrderCheckoutPaid } from "./commerce.js";
 import { activateLicence, fundMission } from "./marketplace.js";
-import { applyReferralCommission, markMilestonePaid } from "./contracts.js";
+import { applyReferralCommission, markMilestonePaid, reverseReferralCommission } from "./contracts.js";
 import { applyRefund, recordPayment } from "./refunds.js";
 
 export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
@@ -34,12 +34,19 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
         if (e.providerSubscriptionId)
           await db.query("update subscriptions set status='past_due', updated_at=now() where provider_subscription_id=$1", [e.providerSubscriptionId]);
         break;
-      case "charge.refunded":
-        return { duplicate: false, refund: await applyRefund(db, { paymentIntentId: e.paymentIntentId, cumulativeCents: e.amountCents, eventId: e.eventId }) };
+      case "charge.refunded": {
+        const refund = await applyRefund(db, { paymentIntentId: e.paymentIntentId, cumulativeCents: e.amountCents, eventId: e.eventId });
+        const referral = e.invoice ? await reverseReferralCommission(db,
+          { invoiceId: e.invoice.id, paidCents: e.invoice.paidCents, cumulativeCents: e.amountCents, eventId: e.eventId }) : null;
+        return { duplicate: false, refund, ...(referral ? { referral } : {}) };
+      }
       case "dispute.lost": {
         const [p] = await db.query("select refunded_cents from payments where payment_intent_id=$1", [e.paymentIntentId]);
         const cumulative = Number(p?.refunded_cents ?? 0) + e.amountCents;
-        return { duplicate: false, refund: await applyRefund(db, { paymentIntentId: e.paymentIntentId, cumulativeCents: cumulative, eventId: e.eventId }) };
+        const refund = await applyRefund(db, { paymentIntentId: e.paymentIntentId, cumulativeCents: cumulative, eventId: e.eventId });
+        const referral = e.invoice ? await reverseReferralCommission(db,
+          { invoiceId: e.invoice.id, paidCents: e.invoice.paidCents, additionalCents: e.amountCents, eventId: e.eventId }) : null;
+        return { duplicate: false, refund, ...(referral ? { referral } : {}) };
       }
     }
     return { duplicate: false };

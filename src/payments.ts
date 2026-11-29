@@ -14,10 +14,13 @@ export type PaymentEvent =
   | { kind: "invoice.paid"; eventId: string; invoiceId: string; customerId: string; amountCents: number; metadata: Record<string, string> }
   | { kind: "invoice.failed"; eventId: string; invoiceId: string; customerId: string; providerSubscriptionId?: string }
   /** amountCents is the CUMULATIVE amount refunded on the payment so far. */
-  | { kind: "charge.refunded"; eventId: string; paymentIntentId: string; amountCents: number }
+  | { kind: "charge.refunded"; eventId: string; paymentIntentId: string; amountCents: number; invoice?: PaidInvoice }
   /** A chargeback the merchant lost; amountCents is the disputed amount. Treated like a refund. */
-  | { kind: "dispute.lost"; eventId: string; paymentIntentId: string; amountCents: number }
+  | { kind: "dispute.lost"; eventId: string; paymentIntentId: string; amountCents: number; invoice?: PaidInvoice }
   | { kind: "ignored"; eventId: string; type: string };
+
+/** The invoice a refunded or disputed payment paid, when it paid one (subscriptions, milestones, order balances). */
+export interface PaidInvoice { id: string; paidCents: number }
 
 export interface PaymentProvider {
   ensureCustomer(org: { id: string; name: string; email?: string | null; providerCustomerId?: string | null }): Promise<string>;
@@ -165,6 +168,23 @@ export class StripePayments implements PaymentProvider {
     return { id: r.id };
   }
 
+  /**
+   * The invoice a payment intent paid, if any. Charges no longer carry their invoice, so ask
+   * Stripe's invoice payments. Best effort: a failed lookup only skips referral clawback.
+   */
+  private async invoicePaidBy(paymentIntentId: string | null | undefined): Promise<PaidInvoice | undefined> {
+    if (!paymentIntentId) return undefined;
+    try {
+      const res = await this.stripe.invoicePayments.list({ payment: { type: "payment_intent", payment_intent: paymentIntentId }, limit: 1 });
+      const p: any = res.data[0];
+      const id = typeof p?.invoice === "string" ? p.invoice : p?.invoice?.id;
+      return id ? { id, paidCents: Number(p.amount_paid ?? 0) } : undefined;
+    } catch (err) {
+      console.error("invoice lookup for refund failed", paymentIntentId, err);
+      return undefined;
+    }
+  }
+
   async parseWebhook(rawBody: string, signature: string | undefined): Promise<PaymentEvent> {
     if (!signature) throw new Error("missing stripe-signature");
     const e = await this.stripe.webhooks.constructEventAsync(rawBody, signature, this.webhookSecret);
@@ -198,10 +218,12 @@ export class StripePayments implements PaymentProvider {
         return { kind: "invoice.failed", eventId: e.id, invoiceId: o.id, customerId: o.customer,
           providerSubscriptionId: o.parent?.subscription_details?.subscription ?? o.subscription };
       case "charge.refunded":
-        return { kind: "charge.refunded", eventId: e.id, paymentIntentId: o.payment_intent, amountCents: o.amount_refunded };
+        return { kind: "charge.refunded", eventId: e.id, paymentIntentId: o.payment_intent, amountCents: o.amount_refunded,
+          invoice: await this.invoicePaidBy(o.payment_intent) };
       case "charge.dispute.closed":
         if (o.status !== "lost") return { kind: "ignored", eventId: e.id, type: e.type };
-        return { kind: "dispute.lost", eventId: e.id, paymentIntentId: o.payment_intent, amountCents: o.amount };
+        return { kind: "dispute.lost", eventId: e.id, paymentIntentId: o.payment_intent, amountCents: o.amount,
+          invoice: await this.invoicePaidBy(o.payment_intent) };
       default:
         return { kind: "ignored", eventId: e.id, type: e.type };
     }

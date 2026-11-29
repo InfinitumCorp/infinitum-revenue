@@ -44,7 +44,7 @@ async function signed(stripe: Stripe, type: string, object: Record<string, unkno
 }
 
 describe("StripePayments.parseWebhook", () => {
-  const { stripe, pay } = fakeStripe();
+  const { stripe, pay } = fakeStripe({ "GET /v1/invoice_payments": () => ({ object: "list", data: [], has_more: false }) });
   const parse = async (type: string, object: Record<string, unknown>) => {
     const { payload, header } = await signed(stripe, type, object);
     return pay.parseWebhook(payload, header);
@@ -87,6 +87,25 @@ describe("StripePayments.parseWebhook", () => {
     const session = { id: "cs_2", mode: "payment", payment_status: "paid", payment_intent: "pi_2", amount_total: 10000,
       metadata: { org_id: "org_1", purpose: "credits", ref: "credits_100" } };
     expect(await parse("checkout.session.async_payment_succeeded", session)).toMatchObject({ kind: "checkout.completed", sessionId: "cs_2" });
+  });
+
+  it("finds the invoice a refunded or disputed payment paid", async () => {
+    const { stripe: s2, pay: p2, reqs } = fakeStripe({
+      "GET /v1/invoice_payments": (r) => ({ object: "list", has_more: false,
+        data: r.params.get("payment[payment_intent]") === "pi_sub" ? [{ id: "inpay_1", invoice: "in_sub", amount_paid: 9900 }] : [] }) });
+    const sign = async (type: string, o: Record<string, unknown>) => { const x = await signed(s2, type, o); return p2.parseWebhook(x.payload, x.header); };
+    expect(await sign("charge.refunded", { id: "ch_1", payment_intent: "pi_sub", amount_refunded: 9900 }))
+      .toMatchObject({ kind: "charge.refunded", invoice: { id: "in_sub", paidCents: 9900 } });
+    expect(reqs[0].params.get("payment[type]")).toBe("payment_intent");
+    expect(await sign("charge.dispute.closed", { id: "dp_1", status: "lost", payment_intent: "pi_sub", amount: 9900 }))
+      .toMatchObject({ kind: "dispute.lost", invoice: { id: "in_sub", paidCents: 9900 } });
+    expect((await sign("charge.refunded", { id: "ch_2", payment_intent: "pi_checkout", amount_refunded: 100 }) as any).invoice).toBeUndefined();
+    // A failed lookup only skips the clawback; the refund event still goes through.
+    const { stripe: s3, pay: p3 } = fakeStripe();
+    const x = await signed(s3, "charge.refunded", { id: "ch_3", payment_intent: "pi_sub", amount_refunded: 1 });
+    const errors = console.error; console.error = () => {};
+    try { expect(await p3.parseWebhook(x.payload, x.header)).toMatchObject({ kind: "charge.refunded", amountCents: 1, invoice: undefined }); }
+    finally { console.error = errors; }
   });
 
   it("maps invoices, refunds and disputes", async () => {

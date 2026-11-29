@@ -126,6 +126,31 @@ export async function createReferralCode(db: Db, org: Org, code: string) {
   return r ?? fail(409, "code_taken", "Code already exists");
 }
 
+/**
+ * Takes back the referral commission on a refunded or charged-back invoice, in proportion to
+ * how much of it went back. Pass the cumulative amount refunded, or (for a lost dispute) the
+ * amount added on top of whatever was reversed already. Idempotent per event; never reverses
+ * more than was paid. Money already paid out becomes a negative balance, as with licences.
+ */
+export async function reverseReferralCommission(db: Db, a: {
+  invoiceId: string; paidCents: number; eventId: string; cumulativeCents?: number; additionalCents?: number;
+}) {
+  const [c] = await db.query("select org_id, delta_cents from earnings_ledger where source='referral' and ref=$1", [a.invoiceId]);
+  if (!c || !(a.paidCents > 0)) return null;
+  const commission = Number(c.delta_cents);
+  const [r] = await db.query("select coalesce(sum(-delta_cents),0)::bigint as reversed from earnings_ledger where source='reversal' and ref like $1",
+    [`referral:${a.invoiceId}:%`]);
+  const reversed = Number(r.reversed);
+  const refunded = a.cumulativeCents ?? Math.round((reversed / commission) * a.paidCents) + (a.additionalCents ?? 0);
+  const target = Math.min(commission, Math.floor((commission * Math.min(a.paidCents, refunded)) / a.paidCents));
+  const delta = target - reversed;
+  if (delta <= 0) return { reversedCents: 0 };
+  await db.query(`insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)
+    on conflict (source, ref) do nothing`, [newId("ern"), c.org_id, -delta, `referral:${a.invoiceId}:${a.eventId}`]);
+  await audit(db, c.org_id, "payments", "referral.reversed", { invoiceId: a.invoiceId, reversedCents: delta });
+  return { reversedCents: delta };
+}
+
 /** On each paid invoice from a referred org (within the commission window), credit the referrer. */
 export async function applyReferralCommission(db: Db, orgId: string, invoiceId: string, amountCents: number) {
   const [a] = await db.query(`select r.owner_org_id, r.commission_bps from referral_attributions a
