@@ -253,6 +253,9 @@ export async function creditBalance(db: Db, orgId: string) {
   return Number(r.b);
 }
 
+/** Largest quantity one usage event may carry. */
+export const MAX_USAGE_PER_EVENT = 1_000_000_000;
+
 /**
  * Records usage and decides how it is paid for:
  *   included  → inside the plan's allowance
@@ -264,6 +267,8 @@ export async function creditBalance(db: Db, orgId: string) {
 export async function recordUsage(ctx: Ctx, org: Org, a: { meter: string; quantity: number; idempotencyKey: string }) {
   const meter = getMeter(a.meter) ?? fail(404, "meter_not_found", `Unknown meter ${a.meter}`);
   if (!(a.quantity > 0)) fail(400, "bad_quantity", "quantity must be positive");
+  // Anything larger is a bug in the caller, and Stripe would refuse to meter it.
+  if (!(a.quantity <= MAX_USAGE_PER_EVENT)) fail(400, "bad_quantity", `quantity must be at most ${MAX_USAGE_PER_EVENT} per event`);
 
   const result = await ctx.db.tx(async (db) => {
     const [dupe] = await db.query("select * from usage_events where org_id=$1 and idempotency_key=$2", [org.id, a.idempotencyKey]);

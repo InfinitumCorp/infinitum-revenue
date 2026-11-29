@@ -59,3 +59,13 @@ describe("entitlements", () => {
     expect(product(await billing.entitlements(db, org), "cumulus").plan).toBe("cumulus_drive_2tb");
   });
 });
+
+describe("usage bounds", () => {
+  it("refuses non-finite and absurd quantities before recording anything", async () => {
+    const { orgId } = await billing.createOrg(ctx, { name: "Bounds", kind: "business" });
+    const org = await billing.getOrg(db, orgId);
+    for (const quantity of [1e300, Infinity, NaN, billing.MAX_USAGE_PER_EVENT + 1])
+      await expect(billing.recordUsage(ctx, org, { meter: "scalvs_agent_task", quantity, idempotencyKey: `q${quantity}` })).rejects.toMatchObject({ status: 400 });
+    expect((await db.query("select count(*)::int as n from usage_events"))[0].n).toBe(0);
+  });
+});
