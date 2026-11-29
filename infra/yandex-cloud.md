@@ -161,6 +161,24 @@ Not copied to Russia: defense products (AETHER, ARGUS, ODIN, E(O)N, infinitumdef
 **Quotas**
 - Static public IPs: limit 2, both used (fabric-russia, conjure-russia). Increase to 8 requested 2026-11-11 so russia-web, labyrinth-russia and the three nodes keep their IPs.
 
+## Private subnets and NAT gateway (2026-11-29)
+
+The cloud's public IPv4 quota is 8 and all 8 are in use; Yandex turned down the request for more. So new product servers get no public IP. They sit on private subnets and reach the internet (apt, GitHub, npm, Let's Encrypt) through a NAT gateway.
+
+| Resource | ID | Detail |
+|---|---|---|
+| NAT gateway `russia-egress-nat` | `enpkq10q16742l0e16uu` | shared egress gateway |
+| Route table `russia-egress` | `enpiih5nn4u35e270pb9` | `0.0.0.0/0` -> the gateway |
+| Subnet `russia-private-a` | `e9b12otd7jmpjb65ufp6` | 10.140.0.0/24, ru-central1-a |
+| Subnet `russia-private-d` | `fl8psn42cuhlu2or1vcm` | 10.141.0.0/24, ru-central1-d |
+| Subnet `russia-private-e` | `ajcfq972gpmbnjilm76m` | 10.142.0.0/24, ru-central1-e |
+
+- The route table is bound only to the `russia-private-*` subnets. It is not bound to the `default-ru-central1-*` subnets, so the servers that have public IPs are unchanged.
+- Moved on 2026-11-29 (stop, change network interface, start): `scalvs-russia`, `cumulus-mail-russia`, `cumulus-vault-russia`, `cumulus-exchange-russia`. All four are running with the security group `infinitum-product-sg`; SSH through `russia-web` and egress (`https://nodejs.org/dist/` returned 200) checked from each on 2026-11-29.
+- New product servers: create them with `--network-interface subnet-name=russia-private-<zone>,security-group-ids=enpcv3ntnffkgvkgv0a5` and no `nat-ip-version`.
+- SSH: through `russia-web` (`ProxyJump russia-web` in `~/.ssh/config`).
+- Inbound web traffic to private servers: still to do. Plan: `russia-web` (public IP) terminates nothing itself and forwards by TLS SNI (nginx `stream` with `ssl_preread`) and by Host on port 80 to each product server's private IP. Mail needs port 25 in, which this plan does not cover; Mail keeps a public IP once one is free.
+
 ## One Russia server per product (decided 2026-11-12)
 
 Decision (William, 2026-11-12): every Infinitum product except the military ones gets its own server in Russia. Each product's Russian clients' data lives on that product's server, and Russian clients sign in to it. Only Russian clients' data goes there; nothing for other clients moves to Russia.
@@ -174,14 +192,14 @@ How Russian clients reach their server: by the residency on their Cumulus ID acc
 | Labyrinth | `labyrinth-russia` | created, nothing installed |
 | VEIL</> VPN (servers) | `infinitum-product-1/2/3` | live (in the apps after veil-vpn#21) |
 | Cumulus://ID | `cumulus-id-russia` | running 2026-11-12 ([InfinitumCorp/cumulus-id-ru](https://github.com/InfinitumCorp/cumulus-id-ru)): separate issuer `https://ru-id.cumuluscloud.app/realms/cumulus`, zone a, IP 46.21.246.216 (dynamic). live over HTTPS; DNS `A ru-id` (DNS only, Cloudflare) added 2026-11-12, cert to 2027-02-10. Make the IP static before launch |
-| SCALVS.ai (app and ru.scalvs.app) | `scalvs-russia` | created 2026-11-12, zone d, internal 10.130.0.9, no public IP yet (8 GB if the OpenClaw model runs there) |
-| Cumulus://Mail | `cumulus-mail-russia` | created 2026-11-12, zone d, internal 10.130.0.32, no public IP yet; repo [cumulus-mail-ru](https://github.com/InfinitumCorp/cumulus-mail-ru) ready (web `ru.mail.cumuluscloud.app`, addresses `@ru.cumuluscloud.app`, Postfix in, relay out, billing and wallet off). Needs a public IP, port 25 in, DNS and a relay account |
-| Cumulus Vault | `cumulus-vault-russia` | created 2026-11-12, zone a, internal 10.128.0.17, no public IP yet |
-| Cumulus Data Exchange | `cumulus-exchange-russia` | created 2026-11-12, zone e, internal 10.131.0.23, no public IP yet (no Firmament/CDAT ledger until that check clears) |
-| [HRVST] | `hrvst-russia` | to create; repo [hrvst-ru](https://github.com/InfinitumCorp/hrvst-ru) ready, host `ru-hrvst.infinitumcorporation.ai`, signs in at Cumulus ID Russia (client `hrvst` added in infinitum-nexus#310, merged; `ru-id` needs a redeploy to pick it up) |
+| SCALVS.ai (app and ru.scalvs.app) | `scalvs-russia` | created 2026-11-12, zone d, private subnet `russia-private-d`, internal 10.141.0.9, no public IP (egress through the NAT gateway) (8 GB if the OpenClaw model runs there) |
+| Cumulus://Mail | `cumulus-mail-russia` | created 2026-11-12, zone d, private subnet `russia-private-d`, internal 10.141.0.33, no public IP (egress through the NAT gateway); repo [cumulus-mail-ru](https://github.com/InfinitumCorp/cumulus-mail-ru) ready (web `ru.mail.cumuluscloud.app`, addresses `@ru.cumuluscloud.app`, Postfix in, relay out, billing and wallet off). Needs a public IP, port 25 in, DNS and a relay account |
+| Cumulus Vault | `cumulus-vault-russia` | created 2026-11-12, zone a, private subnet `russia-private-a`, internal 10.140.0.4, no public IP (egress through the NAT gateway) |
+| Cumulus Data Exchange | `cumulus-exchange-russia` | created 2026-11-12, zone e, private subnet `russia-private-e`, internal 10.142.0.15, no public IP (egress through the NAT gateway) (no Firmament/CDAT ledger until that check clears) |
+| [HRVST] | `hrvst-russia` | to create; repo [hrvst-ru](https://github.com/InfinitumCorp/hrvst-ru) ready, host `ru-hrvst.infinitumcorporation.ai`, signs in at Cumulus ID Russia (client `hrvst` added in infinitum-nexus#310, merged; `ru-id` redeployed on code 2d96081 on 2026-11-29, so the client is live) |
 | /CNDCTR/ (Architect) | `cndctr-russia` | on hold: it calls Claude (`ANTHROPIC_API_KEY`), which the no-Claude-in-Russia rule forbids |
 | ei·det·ic | `eidetic-russia` | on hold (review 2026-11-28): facial recognition needs a Russian biometric-law and US export check, and the repo holds the E(O)N package `packages/eon-rf-defense` |
-| Zerkalo | `zerkalo-russia` | to create (4 vCPU / 8 GB / 30 GB); repo [zerkalo-ru](https://github.com/InfinitumCorp/zerkalo-ru) ready, host `ru-zerkalo.infinitumcorporation.ai`, client `zerkalo` added in infinitum-nexus#310 (merged; redeploy `ru-id`). William confirmed it is non-military on 2026-11-28 |
+| Zerkalo | `zerkalo-russia` | to create (4 vCPU / 8 GB / 30 GB); repo [zerkalo-ru](https://github.com/InfinitumCorp/zerkalo-ru) ready, host `ru-zerkalo.infinitumcorporation.ai`, client `zerkalo` added in infinitum-nexus#310 (merged; live on `ru-id` since the 2026-11-29 redeploy). William confirmed it is non-military on 2026-11-28 |
 | VEIL</> VPN (site and API) | `veil-russia` | to create (moves ru.infinitumveilvpn.app off russia-web); repo [veil-ru](https://github.com/InfinitumCorp/veil-ru) ready: site `ru.infinitumveilvpn.app`, control API `ru-api.infinitumveilvpn.app` on SQLite, node list empty until the Russian nodes are moved to it |
 | Infinitum Corporation site | `infinitum-site-russia` | to create (moves ru.infinitumcorporation.ai off russia-web); repo [infinitum-site-ru](https://github.com/InfinitumCorp/infinitum-site-ru) ready |
 | Infinitum Academy | `academy-russia` | to create; repo [infinitum-academy-ru](https://github.com/InfinitumCorp/infinitum-academy-ru) ready, host `ru-academy.infinitumcorporation.ai` (sanctions/export check advised: irregular-warfare and counter-drone courses) |
