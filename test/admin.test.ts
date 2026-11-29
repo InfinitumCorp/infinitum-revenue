@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { migrate, pgliteDb, type Db } from "../src/db.js";
-import { FakePayments } from "../src/payments.js";
+import { AmbiguousPaymentError, FakePayments } from "../src/payments.js";
+import { retryPendingBankPayouts } from "../src/services/marketplace.js";
 import type { Ctx } from "../src/context.js";
 
 const ADMIN = "z".repeat(40);
@@ -76,5 +77,65 @@ describe("admin org view", () => {
     expect(v.body.entitlements.some((e: any) => e.product === "scalvs")).toBe(true);
     expect((await call("GET", "/v1/admin/orgs/org_missing", ADMIN)).status).toBe(404);
     expect((await call("GET", `/v1/admin/orgs/${o.orgId}`, o.apiKey)).status).toBe(401);
+  });
+});
+
+describe("bank payouts with an unconfirmed transfer", () => {
+  it("stays pending instead of returning the money, then the retry sends it with the same idempotency key", async () => {
+    const pay = new FakePayments();
+    const ctx: Ctx = { db, pay, config: { publicUrl: "https://infinitum.test", adminApiKey: ADMIN, tokenPayoutsEnabled: false } };
+    app = createApp(ctx);
+    const s = await signup("Erin");
+    await earn(s.orgId, 4000, "e1");
+    await call("POST", "/v1/payout-account", s.apiKey, { method: "bank" });
+
+    const realTransfer = pay.transfer.bind(pay);
+    const keys: string[] = [];
+    let mode: "timeout" | "ok" = "timeout";
+    pay.transfer = async (a) => { keys.push(a.idempotencyKey); if (mode === "timeout") throw new AmbiguousPaymentError(new Error("socket hang up")); return realTransfer(a); };
+    const errors = console.error; console.error = () => {};
+    try {
+      const p = await call("POST", "/v1/payouts", s.apiKey);
+      expect(p.body).toMatchObject({ amountCents: 4000, status: "pending" });
+      // The money is not handed back, so it can't be requested again.
+      expect((await call("GET", "/v1/earnings", s.apiKey)).body.availableCents).toBe(0);
+      expect((await call("POST", "/v1/payouts", s.apiKey)).body.error.code).toBe("below_minimum");
+
+      // Too new to retry: it may still be in flight.
+      expect(await retryPendingBankPayouts(ctx)).toMatchObject({ retried: 0 });
+      await db.query("update payouts set created_at = now() - interval '10 minutes' where id=$1", [p.body.id]);
+      expect(await retryPendingBankPayouts(ctx)).toMatchObject({ retried: 1, pending: 1 });
+      mode = "ok";
+      expect((await call("POST", "/v1/admin/payouts/retry", ADMIN)).body).toMatchObject({ retried: 1, sent: 1 });
+      expect(new Set(keys)).toEqual(new Set([p.body.id]));
+      const [row] = await db.query("select status, provider_ref from payouts where id=$1", [p.body.id]);
+      expect(row.status).toBe("sent");
+      expect(await retryPendingBankPayouts(ctx)).toMatchObject({ retried: 0, needsReview: 0 });
+    } finally { console.error = errors; }
+  });
+
+  it("returns the money when Stripe refuses the retry, and flags day-old payouts for review", async () => {
+    const pay = new FakePayments();
+    const ctx: Ctx = { db, pay, config: { publicUrl: "https://infinitum.test", adminApiKey: ADMIN, tokenPayoutsEnabled: false } };
+    app = createApp(ctx);
+    const s = await signup("Finn");
+    await earn(s.orgId, 2000, "f1");
+    await call("POST", "/v1/payout-account", s.apiKey, { method: "bank" });
+    pay.transfer = async () => { throw new AmbiguousPaymentError(new Error("timeout")); };
+    const errors = console.error, warn = console.warn; console.error = () => {}; console.warn = () => {};
+    try {
+      const p = (await call("POST", "/v1/payouts", s.apiKey)).body;
+      await db.query("update payouts set created_at = now() - interval '10 minutes' where id=$1", [p.id]);
+      pay.transfer = async () => { throw new Error("No such destination"); };
+      expect(await retryPendingBankPayouts(ctx)).toMatchObject({ retried: 1, failed: 1 });
+      expect((await call("GET", "/v1/earnings", s.apiKey)).body.availableCents).toBe(2000);
+
+      await earn(s.orgId, 1500, "f2");
+      pay.transfer = async () => { throw new AmbiguousPaymentError(new Error("timeout")); };
+      const q = (await call("POST", "/v1/payouts", s.apiKey)).body;
+      expect(q).toMatchObject({ amountCents: 3500, status: "pending" });
+      await db.query("update payouts set created_at = now() - interval '2 days' where id=$1", [q.id]);
+      expect(await retryPendingBankPayouts(ctx)).toMatchObject({ retried: 0, needsReview: 1 });
+    } finally { console.error = errors; console.warn = warn; }
   });
 });

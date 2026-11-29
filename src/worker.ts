@@ -3,6 +3,7 @@
 import { drainAws } from "./aws.js";
 import { bootFromEnv } from "./boot.js";
 import { flushUnreportedUsage } from "./services/billing.js";
+import { retryPendingBankPayouts } from "./services/marketplace.js";
 
 interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
@@ -23,8 +24,11 @@ export default {
   async scheduled(_controller: unknown, _env: unknown, ctx: ExecutionContext): Promise<void> {
     const { ctx: appCtx } = await bootFromEnv({ worker: true });
     try {
-      const result = await flushUnreportedUsage(appCtx);
-      console.log("[cron] flush-usage", JSON.stringify(result));
+      // Independent jobs: one failing must not stop the other.
+      for (const [name, job] of [["flush-usage", flushUnreportedUsage], ["retry-payouts", retryPendingBankPayouts]] as const) {
+        try { console.log(`[cron] ${name}`, JSON.stringify(await job(appCtx))); }
+        catch (err) { console.error(`[cron] ${name} failed`, err); }
+      }
     } finally {
       ctx.waitUntil(appCtx.db.close?.() ?? Promise.resolve());
       if (appCtx.pending?.length) ctx.waitUntil(drainAws(appCtx));

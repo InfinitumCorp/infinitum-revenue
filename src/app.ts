@@ -206,6 +206,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json({ org, entitlements: ent.products, creditsCents: ent.credits_cents, earnings, subscriptions, payouts });
   });
 
+  admin.post("/payouts/retry", async (c) => c.json(await market.retryPendingBankPayouts(ctx)));
   admin.get("/payouts", async (c) => {
     const status = z.enum(market.PAYOUT_STATUSES).optional().parse(c.req.query("status") || undefined);
     return c.json(await market.listPayouts(db, status));

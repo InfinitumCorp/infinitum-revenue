@@ -13,6 +13,7 @@ import { type Ctx, fail, audit } from "../context.js";
 import { getMarketplace, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
 import { checkReturnUrl, checkoutUrls, ensureCustomerId, type Org } from "./billing.js";
 import { paymentFor } from "./refunds.js";
+import { AmbiguousPaymentError } from "../payments.js";
 
 const PURPOSE = "data_licensing";
 
@@ -278,20 +279,74 @@ export async function requestPayout(ctx: Ctx, org: Org) {
     // Settled by the on-chain settlement worker (USDC/product token via FIRM Wallet); stays 'pending' until it confirms.
     return { ...payout, status: "pending" };
   }
-  let sentId: string | undefined;
+  const status = await sendBankTransfer(ctx, { id: payout.id, orgId: org.id, amountCents: payout.amountCents }, acct.provider_account_id);
+  return { ...payout, status };
+}
+
+/**
+ * Sends a pending bank payout. The payout id is the idempotency key, so sending again (after a
+ * timeout, or from the retry job) can never pay twice.
+ *   sent    → Stripe made the transfer
+ *   pending → we can't tell whether it did; it stays pending for retryPendingBankPayouts
+ *   throws  → Stripe refused it; the payout is failed and the earnings are back
+ */
+async function sendBankTransfer(ctx: Ctx, p: { id: string; orgId: string; amountCents: number }, destination: string): Promise<"sent" | "pending"> {
+  let transferId: string;
   try {
-    const t = await ctx.pay.transfer({ destination: acct.provider_account_id, amountCents: payout.amountCents, idempotencyKey: payout.id });
-    sentId = t.id;
-    await ctx.db.query("update payouts set status='sent', provider_ref=$2 where id=$1", [payout.id, t.id]);
-    return { ...payout, status: "sent" };
+    transferId = (await ctx.pay.transfer({ destination, amountCents: p.amountCents, idempotencyKey: p.id })).id;
   } catch (err) {
-    if (sentId) {
-      // The bank already accepted the transfer. Putting the earnings back would let the same money be paid twice.
-      await ctx.db.query("update payouts set status='sent', provider_ref=$2 where id=$1", [payout.id, sentId]).catch(() => {});
-      throw err;
+    if (err instanceof AmbiguousPaymentError) {
+      console.error("payout transfer unconfirmed; will retry", p.id, err.message);
+      await audit(ctx.db, p.orgId, "payments", "payout.unconfirmed", { payoutId: p.id }).catch(() => {});
+      return "pending";
     }
-    await ctx.db.query("update payouts set status='failed' where id=$1", [payout.id]);
-    await ctx.db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)", [newId("ern"), org.id, payout.amountCents, payout.id]);
+    await ctx.db.tx(async (tx) => {
+      const [failed] = await tx.query("update payouts set status='failed' where id=$1 and status='pending' returning id", [p.id]);
+      if (failed) await tx.query(`insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)
+        on conflict (source, ref) do nothing`, [newId("ern"), p.orgId, p.amountCents, p.id]);
+    });
     throw err;
   }
+  const markSent = () => ctx.db.query("update payouts set status='sent', provider_ref=$2 where id=$1", [p.id, transferId]);
+  try {
+    await markSent();
+  } catch (err) {
+    // The bank already accepted the transfer: never put the earnings back. If this also fails the
+    // payout stays pending, and the retry job finds the same transfer through the idempotency key.
+    await markSent().catch(() => {});
+    throw err;
+  }
+  return "sent";
+}
+
+/** Stripe keeps idempotency keys for 24 hours; past that a resend could pay twice, so a person checks. */
+const RETRY_WINDOW = "23 hours";
+
+/**
+ * Resends bank payouts left pending by an unconfirmed transfer. Run on a schedule. Payouts too
+ * new (possibly still in flight) are left alone; ones older than the idempotency window are
+ * counted in `needsReview` for a person to check in the Stripe dashboard.
+ */
+export async function retryPendingBankPayouts(ctx: Ctx) {
+  const rows = await ctx.db.query(`select p.id, p.org_id, p.amount_cents, a.provider_account_id from payouts p
+    join payout_accounts a on a.org_id=p.org_id
+    where p.method='bank' and p.status='pending' and a.provider_account_id is not null
+      and p.created_at < now() - interval '5 minutes' and p.created_at > now() - $1::interval
+    order by p.created_at limit 50`, [RETRY_WINDOW]);
+  const out = { retried: rows.length, sent: 0, failed: 0, pending: 0, needsReview: 0 };
+  for (const r of rows) {
+    try {
+      const status = await sendBankTransfer(ctx, { id: r.id, orgId: r.org_id, amountCents: Number(r.amount_cents) }, r.provider_account_id);
+      out[status]++;
+    } catch (err) {
+      console.error("payout retry failed", r.id, err);
+      const [p] = await ctx.db.query("select status from payouts where id=$1", [r.id]);
+      if (p?.status === "failed") out.failed++; else out.pending++;
+    }
+  }
+  const [stale] = await ctx.db.query(`select count(*)::int as n from payouts
+    where method='bank' and status='pending' and created_at <= now() - $1::interval`, [RETRY_WINDOW]);
+  out.needsReview = Number(stale.n);
+  if (out.needsReview) console.warn(`payouts: ${out.needsReview} bank payouts are still pending after a day; check them in Stripe`);
+  return out;
 }

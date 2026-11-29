@@ -24,7 +24,7 @@ TEST_DATABASE_URL=postgres://rev:rev@127.0.0.1:5432/rev npm run test:pg
 
 ## Hosting: Cloudflare Workers
 
-`src/worker.ts` is the Worker entry, configured in `wrangler.jsonc`. Each request boots the Hono app with its own short-lived Postgres connection and closes it once the response is sent. The cron trigger (`*/15 * * * *`) runs the Stripe usage flush that used to be a Vercel Cron.
+`src/worker.ts` is the Worker entry, configured in `wrangler.jsonc`. Each request boots the Hono app with its own short-lived Postgres connection and closes it once the response is sent. The cron trigger (`*/15 * * * *`) runs the Stripe usage flush that used to be a Vercel Cron, then resends bank payouts whose transfer outcome was unknown (same idempotency key, so never twice).
 
 ```bash
 npm run dev:worker       # wrangler dev (needs DATABASE_URL in .dev.vars)
@@ -134,6 +134,7 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 
 - Refunds and lost disputes are reversed automatically (credits clawed back, contributor share reversed, licence/order/mission closed on a full refund, and a partner's referral commission taken back pro rata when the referred customer's invoice is refunded or charged back). Money already paid out to a contributor is not pulled back from their bank; it becomes a negative balance recovered from future earnings.
 - Overage events Stripe can no longer accept (older than 35 days, for example after a long outage) are skipped by the usage flush and reported as `expired` with their total, so they don't block newer usage. They have to be billed by hand.
+- A bank payout whose Stripe transfer timed out or hit a 5xx stays `pending` (the money is not handed back, so it can't be paid twice) and is resent by the cron with the same idempotency key. One still pending after 23 hours is counted as `needsReview` by `POST /v1/admin/payouts/retry` and has to be checked in Stripe by hand.
 - Cancelling a mission refunds the unspent budget automatically; if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
 - Token settlement (on-chain payouts via FIRM Wallet) is not automated. Token payouts stay `pending` until an operator sends them and records the transaction with `POST /v1/admin/payouts/:id/settle` (`txRef`), or marks them failed with `/fail`, which returns the amount to the contributor's available earnings. Token payouts stay off (`TOKEN_PAYOUTS_ENABLED=false`) until legal review.
 - No end-user UI; this is the API the site and products call.

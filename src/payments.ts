@@ -19,6 +19,16 @@ export type PaymentEvent =
   | { kind: "dispute.lost"; eventId: string; paymentIntentId: string; amountCents: number; invoice?: PaidInvoice }
   | { kind: "ignored"; eventId: string; type: string };
 
+/**
+ * The provider may or may not have carried the request out (timeout, lost connection, 5xx,
+ * idempotency conflict). Never treat it as a failure: retry with the same idempotency key.
+ */
+export class AmbiguousPaymentError extends Error {
+  constructor(public readonly cause: unknown) { super(`Payment provider outcome unknown: ${(cause as Error)?.message ?? cause}`); }
+}
+const AMBIGUOUS_STRIPE_ERRORS = new Set(["StripeConnectionError", "StripeAPIError", "StripeIdempotencyError"]);
+const isAmbiguous = (e: any) => AMBIGUOUS_STRIPE_ERRORS.has(e?.type) || (typeof e?.statusCode === "number" && (e.statusCode >= 500 || e.statusCode === 409));
+
 /** The invoice a refunded or disputed payment paid, when it paid one (subscriptions, milestones, order balances). */
 export interface PaidInvoice { id: string; paidCents: number }
 
@@ -155,10 +165,14 @@ export class StripePayments implements PaymentProvider {
   }
 
   async transfer(a: Parameters<PaymentProvider["transfer"]>[0]) {
-    const t = await this.stripe.transfers.create(
-      { amount: a.amountCents, currency: "usd", destination: a.destination },
-      { idempotencyKey: a.idempotencyKey });
-    return { id: t.id };
+    try {
+      const t = await this.stripe.transfers.create(
+        { amount: a.amountCents, currency: "usd", destination: a.destination },
+        { idempotencyKey: a.idempotencyKey });
+      return { id: t.id };
+    } catch (err) {
+      throw isAmbiguous(err) ? new AmbiguousPaymentError(err) : err;
+    }
   }
 
   async refund(a: Parameters<PaymentProvider["refund"]>[0]) {

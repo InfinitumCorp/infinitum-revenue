@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import Stripe from "stripe";
-import { StripePayments } from "../src/payments.js";
+import { AmbiguousPaymentError, StripePayments } from "../src/payments.js";
 import { createApp } from "../src/app.js";
 import { migrate, pgliteDb } from "../src/db.js";
 import type { Ctx } from "../src/context.js";
@@ -27,7 +27,8 @@ function fakeStripe(routes: Record<string, (r: Req) => unknown> = {}) {
     const key = `${method} ${url.pathname}`;
     const handler = routes[key] ?? Object.entries(routes).find(([k]) => new RegExp(`^${k}$`).test(key))?.[1];
     if (!handler) return new Response(JSON.stringify({ error: { type: "invalid_request_error", message: `no route ${key}` } }), { status: 404 });
-    return new Response(JSON.stringify(handler(r)), { status: 200, headers: { "content-type": "application/json", "request-id": "req_test" } });
+    const { __status = 200, ...out } = handler(r) as any;
+    return new Response(JSON.stringify(out), { status: __status, headers: { "content-type": "application/json", "request-id": "req_test" } });
   };
   const stripe = new Stripe("sk_test_fake", { httpClient: Stripe.createFetchHttpClient(fetchFn as any), maxNetworkRetries: 0 });
   return { stripe, reqs, pay: new StripePayments(stripe, WHSEC) };
@@ -189,6 +190,18 @@ describe("StripePayments outbound calls", () => {
     expect(p.get("timestamp")).toBe("1700000000");
     expect(p.get("payload[stripe_customer_id]")).toBe("cus_1");
     expect(p.get("payload[value]")).toBe("12");
+  });
+
+  it("tells an unknown transfer outcome apart from a refusal", async () => {
+    const errorRoute = (status: number, type: string) => fakeStripe({ "POST /v1/transfers": () => ({ __status: status, error: { type, message: "x" } }) });
+    for (const [status, type, ambiguous] of [[500, "api_error", true], [409, "idempotency_error", true], [400, "invalid_request_error", false]] as const) {
+      const { pay } = errorRoute(status, type);
+      const err = await pay.transfer({ destination: "acct_1", amountCents: 100, idempotencyKey: "k" }).catch((e) => e);
+      expect(err instanceof AmbiguousPaymentError, `${status} ${type}`).toBe(ambiguous);
+    }
+    const down = new StripePayments(new Stripe("sk_test_x", { maxNetworkRetries: 0,
+      httpClient: Stripe.createFetchHttpClient((async () => { throw new TypeError("fetch failed"); }) as any) }), WHSEC);
+    expect(await down.transfer({ destination: "acct_1", amountCents: 100, idempotencyKey: "k" }).catch((e) => e)).toBeInstanceOf(AmbiguousPaymentError);
   });
 
   it("creates, finalizes and sends an invoice", async () => {
