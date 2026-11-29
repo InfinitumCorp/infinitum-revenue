@@ -17,7 +17,8 @@ export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kin
     const id = newId("org");
     await db.query("insert into orgs (id, name, email, kind) values ($1,$2,$3,$4)", [id, a.name, a.email ?? null, a.kind]);
     if (a.referralCode) {
-      const [code] = await db.query("select code, owner_org_id from referral_codes where code=$1", [a.referralCode]);
+      // Codes are stored upper-case; people type them however they like.
+      const [code] = await db.query("select code, owner_org_id from referral_codes where code=$1", [a.referralCode.trim().toUpperCase()]);
       if (code) await db.query("insert into referral_attributions (org_id, code) values ($1,$2)", [id, code.code]);
     }
     const apiKey = `ik_${randomBytes(24).toString("base64url")}`;

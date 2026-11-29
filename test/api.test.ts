@@ -267,6 +267,12 @@ describe("contracts, licences, referrals", () => {
     await call("POST", "/v1/billing/portal", referred.apiKey); // creates the customer
     await webhook({ kind: "invoice.paid", invoiceId: "in_r", customerId: `cus_${referred.orgId}`, amountCents: 9900, metadata: {} } as any);
     expect((await call("GET", "/v1/earnings", partner.apiKey)).body.pendingCents).toBe(1980);
+
+    // The code works however it is typed at signup.
+    const lower = await signup("LowerCo", "business", " veil-launch ");
+    await call("POST", "/v1/billing/portal", lower.apiKey);
+    await webhook({ kind: "invoice.paid", invoiceId: "in_r2", customerId: `cus_${lower.orgId}`, amountCents: 10000, metadata: {} } as any);
+    expect((await call("GET", "/v1/earnings", partner.apiKey)).body.pendingCents).toBe(3980);
   });
 });
 
