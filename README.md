@@ -12,7 +12,7 @@ See [MONETIZATION.md](MONETIZATION.md) for the strategy behind it.
 
 ```bash
 npm install
-npm test          # 13 end-to-end API tests on embedded Postgres + fake payments
+npm test          # end-to-end API tests on embedded Postgres + fake payments
 npm run dev       # http://localhost:8787, data in ./.data, fake payments
 ```
 
@@ -83,7 +83,7 @@ Country and site-category annotation for cyber review uses the v2fly `geoip.dat`
 ## Go live
 
 1. `STRIPE_SECRET_KEY=sk_test_... npm run stripe:sync` creates products, prices (lookup keys `inf_<plan>`) and billing meters. Run it again whenever you change `src/catalog.ts`.
-2. In Stripe, add a webhook to `https://<api>/v1/webhooks/payments` for `checkout.session.completed`, `customer.subscription.*`, `invoice.paid`, `invoice.payment_failed`, `charge.refunded` and `charge.dispute.closed`. Enable Connect (Express) for contributor payouts.
+2. In Stripe, add a webhook to `https://<api>/v1/webhooks/payments` for `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `customer.subscription.*`, `invoice.paid`, `invoice.payment_failed`, `charge.refunded` and `charge.dispute.closed`. Enable Connect (Express) for contributor payouts.
 3. Set the secrets above, apply the Supabase migration, then deploy with `npm run deploy` (production, which needs sign-off first).
 
 ## API
@@ -128,4 +128,4 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 - Cancelling a mission refunds the unspent budget automatically; if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
 - Token settlement (on-chain payouts via FIRM Wallet) is not implemented; token payouts stay `pending`.
 - No end-user UI; this is the API the site and products call.
-- Not yet run against live Stripe; the Stripe adapter is typechecked, but only the fake provider is exercised by tests.
+- Not yet run against live Stripe. `test/stripe.test.ts` drives the real Stripe adapter with Stripe-signed webhooks and a recording HTTP double, so request shapes and event mapping are tested, but not Stripe's server-side validation.

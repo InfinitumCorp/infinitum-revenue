@@ -185,7 +185,9 @@ export class StripePayments implements PaymentProvider {
           cancelAtPeriodEnd: !!o.cancel_at_period_end,
         };
       }
+      // Delayed methods (ACH, SEPA, bank transfer) complete unpaid, then send async_payment_succeeded.
       case "checkout.session.completed":
+      case "checkout.session.async_payment_succeeded":
         if (o.mode !== "payment" || o.payment_status !== "paid") return { kind: "ignored", eventId: e.id, type: e.type };
         return { kind: "checkout.completed", eventId: e.id, sessionId: o.id, paymentIntentId: o.payment_intent ?? undefined, purpose: o.metadata?.purpose,
           ref: o.metadata?.ref, orgId: o.metadata?.org_id, amountCents: o.amount_total ?? 0 };

@@ -310,7 +310,9 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   // Manual / external trigger with `Authorization: Bearer $CRON_SECRET`. On
   // Cloudflare the Worker's cron trigger calls the same flush directly.
   app.get("/cron/flush-usage", async (c) => {
-    if (!process.env.CRON_SECRET || bearer(c) !== process.env.CRON_SECRET) fail(401, "unauthorized", "Cron secret required");
+    const secret = process.env.CRON_SECRET ?? "";
+    const a = Buffer.from(bearer(c)), b = Buffer.from(secret);
+    if (!secret || a.length !== b.length || !timingSafeEqual(a, b)) fail(401, "unauthorized", "Cron secret required");
     return c.json(await billing.flushUnreportedUsage(ctx));
   });
 

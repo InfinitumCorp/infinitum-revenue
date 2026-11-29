@@ -355,3 +355,20 @@ describe("app return URLs and CORS", () => {
     expect(pre.headers.get("access-control-allow-origin")).toBe("https://mttrn.app");
   });
 });
+
+describe("cron flush route", () => {
+  it("needs the exact cron secret", async () => {
+    const prev = process.env.CRON_SECRET;
+    try {
+      delete process.env.CRON_SECRET;
+      expect((await call("GET", "/cron/flush-usage", "")).status).toBe(401);
+      process.env.CRON_SECRET = "cron-secret-value";
+      expect((await call("GET", "/cron/flush-usage", "cron-secret-valuX")).status).toBe(401);
+      expect((await call("GET", "/cron/flush-usage", "cron")).status).toBe(401);
+      const ok = await call("GET", "/cron/flush-usage", "cron-secret-value");
+      expect(ok).toMatchObject({ status: 200, body: { pending: 0, sent: 0 } });
+    } finally {
+      if (prev === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = prev;
+    }
+  });
+});
