@@ -1,3 +1,4 @@
+import type { AwsHooks } from "./aws.js";
 import type { Db } from "./db.js";
 import type { PaymentProvider } from "./payments.js";
 import type { CidVerifier } from "./cid.js";
@@ -16,10 +17,24 @@ export interface Config {
   licenceSigningKeyPem?: string; // Ed25519 PKCS8 PEM; generated per process when absent (dev only)
   /** Token (crypto) payouts stay off until counsel signs off on the token programme. */
   tokenPayoutsEnabled: boolean;
+  /**
+   * Standard reCAPTCHA secret (v2/v3 siteverify, not Enterprise). When unset,
+   * public signup is not challenged.
+   */
+  recaptchaSecretKey?: string;
 }
 
-/** `cid`: verifies Cumulus ID access tokens so product apps can call the customer API as the signed-in user. */
-export interface Ctx { db: Db; pay: PaymentProvider; config: Config; cid?: CidVerifier }
+export interface Ctx {
+  db: Db;
+  pay: PaymentProvider;
+  config: Config;
+  /** Set only when Always Free AWS adapters are configured. */
+  aws?: AwsHooks;
+  /** Best-effort AWS calls for this request. The Worker drains them with waitUntil. */
+  pending?: Promise<void>[];
+  /** Verifies Cumulus ID access tokens so product apps can call the customer API as the signed-in user. */
+  cid?: CidVerifier;
+}
 
 export class AppError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
