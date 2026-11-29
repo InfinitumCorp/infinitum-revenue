@@ -13,6 +13,7 @@ import { type Ctx, fail, audit } from "../context.js";
 import { getMarketplace, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
 import { ensureCustomerId, type Org } from "./billing.js";
 import { paymentFor } from "./refunds.js";
+import { PaymentRejected } from "../payments.js";
 
 const PURPOSE = "data_licensing";
 
@@ -234,32 +235,48 @@ export async function requestPayout(ctx: Ctx, org: Org) {
 
   const payout = await ctx.db.tx(async (db) => {
     await db.query("select pg_advisory_xact_lock(hashtext($1))", [`payout:${org.id}`]);
+    // A bank payout whose transfer outcome is unknown is retried as the same payout, with the same
+    // idempotency key, so the provider returns the original transfer instead of sending a second one.
+    if (acct.method === "bank") {
+      const [stuck] = await db.query("select id, amount_cents from payouts where org_id=$1 and method='bank' and status='pending' order by created_at limit 1", [org.id]);
+      if (stuck) return { id: stuck.id as string, amountCents: Number(stuck.amount_cents), retry: true };
+    }
     const { availableCents } = await earningsBalance(db, org.id);
     if (availableCents < PAYOUT_MINIMUM_CENTS) fail(400, "below_minimum", `Minimum payout is $${PAYOUT_MINIMUM_CENTS / 100}`);
     const id = newId("pay");
     await db.query("insert into payouts (id, org_id, amount_cents, method, status) values ($1,$2,$3,$4,'pending')", [id, org.id, availableCents, acct.method]);
     await db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'payout',$4)", [newId("ern"), org.id, -availableCents, id]);
-    return { id, amountCents: availableCents };
+    return { id, amountCents: availableCents, retry: false };
   });
+  const { retry, ...out } = payout;
 
   if (acct.method === "token") {
     // Settled by the on-chain settlement worker (USDC/product token via FIRM Wallet); stays 'pending' until it confirms.
-    return { ...payout, status: "pending" };
+    return { ...out, status: "pending" };
   }
   let sentId: string | undefined;
   try {
     const t = await ctx.pay.transfer({ destination: acct.provider_account_id, amountCents: payout.amountCents, idempotencyKey: payout.id });
     sentId = t.id;
     await ctx.db.query("update payouts set status='sent', provider_ref=$2 where id=$1", [payout.id, t.id]);
-    return { ...payout, status: "sent" };
+    if (retry) await audit(ctx.db, org.id, "payments", "payout.retried", { payoutId: payout.id, transferId: t.id });
+    return { ...out, status: "sent" };
   } catch (err) {
     if (sentId) {
       // The bank already accepted the transfer. Putting the earnings back would let the same money be paid twice.
       await ctx.db.query("update payouts set status='sent', provider_ref=$2 where id=$1", [payout.id, sentId]).catch(() => {});
       throw err;
     }
-    await ctx.db.query("update payouts set status='failed' where id=$1", [payout.id]);
-    await ctx.db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)", [newId("ern"), org.id, payout.amountCents, payout.id]);
-    throw err;
+    if (err instanceof PaymentRejected) {
+      // The provider refused the transfer outright, so nothing moved: give the earnings back.
+      await ctx.db.query("update payouts set status='failed' where id=$1", [payout.id]);
+      await ctx.db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)", [newId("ern"), org.id, payout.amountCents, payout.id]);
+      throw err;
+    }
+    // Unknown outcome (timeout, provider error): the transfer may have gone through. Keep the payout
+    // pending and the earnings held; asking again retries this payout safely.
+    console.error("payout transfer outcome unknown; left pending", payout.id, err);
+    await audit(ctx.db, org.id, "payments", "payout.outcome_unknown", { payoutId: payout.id, amountCents: payout.amountCents });
+    return fail(502, "payout_pending", "The transfer could not be confirmed. The payout is held as pending; request it again to retry safely.");
   }
 }

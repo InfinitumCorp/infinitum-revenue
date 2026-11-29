@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { migrate, pgliteDb, type Db } from "../src/db.js";
-import { FakePayments, type PaymentEvent } from "../src/payments.js";
+import { FakePayments, PaymentRejected, type PaymentEvent } from "../src/payments.js";
 import type { Ctx } from "../src/context.js";
 
 const ADMIN = "a".repeat(40);
@@ -272,19 +272,50 @@ describe("data marketplace", () => {
     expect(row.status).toBe("sent");
   });
 
-  it("restores earnings when the bank transfer itself fails", async () => {
+  it("restores earnings when the provider refuses the bank transfer", async () => {
     const seller = await signup("Payee", "individual");
     await call("POST", "/v1/payout-account", seller.apiKey, { method: "bank" });
     await db.query(
       "insert into earnings_ledger (id, org_id, delta_cents, source, ref, available_at) values ($1,$2,$3,'mission',$4, now() - interval '1 day')",
       ["ern_seed", seller.orgId, 5000, "seed"],
     );
-    pay.transfer = async () => { throw new Error("stripe down"); };
+    pay.transfer = async () => { throw new PaymentRejected("account cannot receive transfers"); };
     const res = await call("POST", "/v1/payouts", seller.apiKey);
     expect(res.status).toBe(500);
     expect((await call("GET", "/v1/earnings", seller.apiKey)).body.availableCents).toBe(5000);
     const [row] = await db.query<{ status: string }>("select status from payouts where org_id=$1", [seller.orgId]);
     expect(row.status).toBe("failed");
+  });
+
+  it("holds a payout whose transfer outcome is unknown and retries it with the same idempotency key", async () => {
+    const seller = await signup("Payee", "individual");
+    await call("POST", "/v1/payout-account", seller.apiKey, { method: "bank" });
+    await db.query(
+      "insert into earnings_ledger (id, org_id, delta_cents, source, ref, available_at) values ($1,$2,$3,'mission',$4, now() - interval '1 day')",
+      ["ern_seed", seller.orgId, 5000, "seed"],
+    );
+    const real = pay.transfer.bind(pay);
+    const keys: string[] = [];
+    pay.transfer = async (a: any) => { keys.push(a.idempotencyKey); throw new Error("socket hang up"); };
+    const first = await call("POST", "/v1/payouts", seller.apiKey);
+    expect(first.status).toBe(502);
+    expect(first.body.error.code).toBe("payout_pending");
+    // Earnings stay held: the money may already be on its way.
+    expect((await call("GET", "/v1/earnings", seller.apiKey)).body.availableCents).toBe(0);
+
+    // New earnings arrive meanwhile; the retry still settles only the stuck payout.
+    await db.query(
+      "insert into earnings_ledger (id, org_id, delta_cents, source, ref, available_at) values ($1,$2,$3,'mission',$4, now() - interval '1 day')",
+      ["ern_seed2", seller.orgId, 2000, "seed2"],
+    );
+    pay.transfer = async (a: any) => { keys.push(a.idempotencyKey); return real(a); };
+    const retry = await call("POST", "/v1/payouts", seller.apiKey);
+    expect(retry.body).toMatchObject({ amountCents: 5000, status: "sent" });
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    const rows = await db.query<{ status: string }>("select status from payouts where org_id=$1", [seller.orgId]);
+    expect(rows.map((r) => r.status)).toEqual(["sent"]);
+    expect((await call("GET", "/v1/earnings", seller.apiKey)).body.availableCents).toBe(2000);
   });
 });
 

@@ -19,6 +19,24 @@ export type PaymentEvent =
   | { kind: "dispute.lost"; eventId: string; paymentIntentId: string; amountCents: number }
   | { kind: "ignored"; eventId: string; type: string };
 
+/**
+ * Thrown by a provider when it is certain the money did not move (the request was refused).
+ * Any other error from a money-moving call is ambiguous: the provider may have acted and the
+ * response was lost, so callers must not assume failure and retry with a fresh idempotency key.
+ */
+export class PaymentRejected extends Error {
+  constructor(message: string, readonly code?: string) { super(message); this.name = "PaymentRejected"; }
+}
+
+/** Stripe error types that mean the request was refused before anything happened. */
+const DEFINITE_STRIPE_REFUSALS = new Set(["StripeInvalidRequestError", "StripeAuthenticationError", "StripePermissionError", "StripeCardError"]);
+
+function rethrowDefiniteRefusal(err: unknown): never {
+  if (err instanceof Stripe.errors.StripeError && DEFINITE_STRIPE_REFUSALS.has(err.type))
+    throw new PaymentRejected(err.message, err.code);
+  throw err;
+}
+
 export interface PaymentProvider {
   ensureCustomer(org: { id: string; name: string; email?: string | null; providerCustomerId?: string | null }): Promise<string>;
   subscriptionCheckout(a: { customerId: string; orgId: string; planId: string; quantity: number; trialDays?: number;
@@ -30,6 +48,7 @@ export interface PaymentProvider {
   reportUsage(a: { customerId: string; meter: string; quantity: number; identifier: string; timestamp: Date }): Promise<void>;
   billingPortal(customerId: string, returnUrl: string): Promise<string>;
   connectOnboarding(a: { existingAccountId?: string | null; email?: string | null; returnUrl: string }): Promise<{ accountId: string; url: string }>;
+  /** Throws PaymentRejected only when the transfer certainly did not happen; any other error is ambiguous. */
   transfer(a: { destination: string; amountCents: number; idempotencyKey: string }): Promise<{ id: string }>;
   refund(a: { paymentIntentId: string; amountCents: number; idempotencyKey: string }): Promise<{ id: string }>;
   parseWebhook(rawBody: string, signature: string | undefined): Promise<PaymentEvent>;
@@ -153,8 +172,8 @@ export class StripePayments implements PaymentProvider {
 
   async transfer(a: Parameters<PaymentProvider["transfer"]>[0]) {
     const t = await this.stripe.transfers.create(
-      { amount: a.amountCents, currency: "usd", destination: a.destination },
-      { idempotencyKey: a.idempotencyKey });
+      { amount: a.amountCents, currency: "usd", destination: a.destination, metadata: { payout_id: a.idempotencyKey } },
+      { idempotencyKey: a.idempotencyKey }).catch(rethrowDefiniteRefusal);
     return { id: t.id };
   }
 

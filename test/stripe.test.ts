@@ -6,7 +6,7 @@
 import Stripe from "stripe";
 import { beforeEach, describe, expect, it } from "vitest";
 import { METERS, PLANS } from "../src/catalog.js";
-import { StripePayments, lookupKey, meterLookupKey, syncCatalogToStripe } from "../src/payments.js";
+import { PaymentRejected, StripePayments, lookupKey, meterLookupKey, syncCatalogToStripe } from "../src/payments.js";
 
 interface Req { method: string; path: string; query: URLSearchParams; form: URLSearchParams; headers: Record<string, string> }
 type Handler = (r: Req) => unknown;
@@ -174,6 +174,42 @@ describe("StripePayments outbound calls", () => {
     expect(re.form.get("payment_intent")).toBe("pi_1");
     expect(re.form.get("amount")).toBe("700");
     expect(re.headers["idempotency-key"]).toBe("refund_m1");
+  });
+});
+
+describe("StripePayments.transfer error mapping", () => {
+  let status = 200;
+  const failing = (s: number, type: string) => {
+    status = s;
+    route("POST", /^\/v1\/transfers$/, () => ({ error: { type, message: `boom ${s}`, code: "x" } }));
+  };
+  const statusFetch = async (input: any, init: any) => {
+    const res = await fakeFetch(input, init);
+    return new Response(await res.text(), { status, headers: res.headers });
+  };
+  const payWith = (f: unknown) => new StripePayments(new Stripe("sk_test_fake", { httpClient: Stripe.createFetchHttpClient(f as any), maxNetworkRetries: 0, telemetry: false }), WH_SECRET);
+  const args = { destination: "acct_1", amountCents: 1500, idempotencyKey: "pay_1" };
+
+  it("tags the transfer with the payout id", async () => {
+    status = 200;
+    route("POST", /^\/v1\/transfers$/, () => ({ id: "tr_1", object: "transfer" }));
+    await payWith(statusFetch).transfer(args);
+    expect(calls("POST", "/v1/transfers")[0].form.get("metadata[payout_id]")).toBe("pay_1");
+  });
+
+  it("reports a refused transfer as PaymentRejected", async () => {
+    failing(400, "invalid_request_error");
+    await expect(payWith(statusFetch).transfer(args)).rejects.toBeInstanceOf(PaymentRejected);
+  });
+
+  it("leaves provider errors, rate limits and lost connections ambiguous", async () => {
+    failing(500, "api_error");
+    expect(await payWith(statusFetch).transfer(args).catch((e) => e)).not.toBeInstanceOf(PaymentRejected);
+    failing(429, "rate_limit_error");
+    expect(await payWith(statusFetch).transfer(args).catch((e) => e)).not.toBeInstanceOf(PaymentRejected);
+    const e = await payWith(async () => { throw new TypeError("fetch failed"); }).transfer(args).catch((x) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect(e).not.toBeInstanceOf(PaymentRejected);
   });
 });
 

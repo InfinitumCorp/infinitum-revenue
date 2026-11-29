@@ -125,6 +125,7 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 ## Known gaps
 
 - Refunds and lost disputes are reversed automatically (credits clawed back, contributor share reversed, licence/order/mission closed on a full refund). Money already paid out to a contributor is not pulled back from their bank; it becomes a negative balance recovered from future earnings.
+- A bank payout whose transfer outcome is unknown (timeout, Stripe 5xx, rate limit) stays `pending` with the earnings held, and `POST /v1/payouts` answers 502 `payout_pending`. Calling it again retries that same payout under the same idempotency key. Only a definite refusal (invalid request, auth, permission) fails the payout and restores the earnings. Stripe keeps idempotency keys for 24 hours, so a payout left pending longer than that should be checked by hand against the transfer's `payout_id` metadata before it is retried.
 - Cancelling a mission refunds the unspent budget automatically; if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
 - Token settlement (on-chain payouts via FIRM Wallet) is not implemented; token payouts stay `pending`.
 - No end-user UI; this is the API the site and products call.
