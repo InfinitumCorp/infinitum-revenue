@@ -177,7 +177,10 @@ The cloud's public IPv4 quota is 8 and all 8 are in use; Yandex turned down the 
 - Moved on 2026-11-29 (stop, change network interface, start): `scalvs-russia`, `cumulus-mail-russia`, `cumulus-vault-russia`, `cumulus-exchange-russia`. All four are running with the security group `infinitum-product-sg`; SSH through `russia-web` and egress (`https://nodejs.org/dist/` returned 200) checked from each on 2026-11-29.
 - New product servers: create them with `--network-interface subnet-name=russia-private-<zone>,security-group-ids=enpcv3ntnffkgvkgv0a5` and no `nat-ip-version`.
 - SSH: through `russia-web` (`ProxyJump russia-web` in `~/.ssh/config`).
-- Inbound web traffic to private servers: still to do. Plan: `russia-web` (public IP) terminates nothing itself and forwards by TLS SNI (nginx `stream` with `ssl_preread`) and by Host on port 80 to each product server's private IP. Mail needs port 25 in, which this plan does not cover; Mail keeps a public IP once one is free.
+- Inbound web traffic to private servers (live 2026-11-29): `russia-web` runs [edge-proxy.sh](russia/edge-proxy.sh). nginx `stream` with `ssl_preread` owns port 443 and passes a listed host, still encrypted, to its private server; TLS ends on the product server. All other hosts go to russia-web's own three sites, which moved to `127.0.0.1:8443` (all three checked 200 before and after). Port 80 for a listed host is proxied too, so Let's Encrypt HTTP checks reach the product server. Tested end to end with a temporary TLS listener on `scalvs-russia`, then removed.
+  - Add a product: point its DNS `A` record at russia-web's public IP, then `ssh russia-web 'sudo bash -s -- add <host> <private-ip>' < infra/russia/edge-proxy.sh`. Remove with `remove <host>`. Each run backs up `/etc/nginx` to `/root/nginx-backup-*.tgz` and restores it if `nginx -t` fails.
+  - The product servers see russia-web's IP, not the client's (no PROXY protocol yet).
+  - Mail needs port 25 in, which this does not cover; Mail keeps a public IP once one is free.
 
 ## One Russia server per product (decided 2026-11-12)
 
