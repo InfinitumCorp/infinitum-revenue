@@ -123,29 +123,41 @@ export async function activeSubscription(db: Db, orgId: string, product: string)
   return s ?? null;
 }
 
-/** The plan an org is on for a product: its live subscription, else the product's free tier, else none. */
-export async function effectivePlan(db: Db, orgId: string, product: ProductId) {
-  const sub = await activeSubscription(db, orgId, product);
+/** The org's live subscription per product (the most recently updated one), in one query. */
+export async function liveSubscriptions(db: Db, orgId: string): Promise<Map<string, any>> {
+  const rows = await db.query("select * from subscriptions where org_id=$1 and status = any($2) order by updated_at desc", [orgId, LIVE]);
+  const byProduct = new Map<string, any>();
+  for (const r of rows) if (!byProduct.has(r.product)) byProduct.set(r.product, r);
+  return byProduct;
+}
+
+/** The plan an org is on for a product: its live subscription, else a bundled plan, else the product's free tier, else none. */
+export function resolvePlan(subs: Map<string, any>, product: ProductId) {
+  const sub = subs.get(product);
   if (sub) return { plan: getPlan(sub.plan_id) ?? null, sub, grantedBy: null as string | null };
-  const granted = await bundledPlanFor(db, orgId, product);
+  const granted = bundledPlanFor(subs, product);
   if (granted) return { plan: granted.plan, sub: null, grantedBy: granted.by };
   return { plan: freePlanFor(product) ?? null, sub: null, grantedBy: null as string | null };
 }
 
+export async function effectivePlan(db: Db, orgId: string, product: ProductId) {
+  return resolvePlan(await liveSubscriptions(db, orgId), product);
+}
+
 /** Whether the org holds `plan`: a live subscription to it, or it is the free tier of a product the org hasn't subscribed to. */
-async function holdsPlan(db: Db, orgId: string, plan: Plan) {
-  const sub = await activeSubscription(db, orgId, plan.product);
+function holdsPlan(subs: Map<string, any>, plan: Plan) {
+  const sub = subs.get(plan.product);
   return sub ? sub.plan_id === plan.id : freePlanFor(plan.product)?.id === plan.id;
 }
 
 /** The best plan for `product` that comes bundled with a plan the org holds (e.g. Cumulus Drive with the $FIRM Suite). */
-async function bundledPlanFor(db: Db, orgId: string, product: ProductId) {
+function bundledPlanFor(subs: Map<string, any>, product: ProductId) {
   let best: { plan: Plan; by: string } | null = null;
   for (const holder of PLANS) {
     if (!holder.bundle?.length || holder.product === product) continue;
     const plan = holder.bundle.map(getPlan).find((p) => p?.product === product);
     if (!plan || (best && best.plan.priceCents >= plan.priceCents)) continue;
-    if (await holdsPlan(db, orgId, holder)) best = { plan, by: holder.id };
+    if (holdsPlan(subs, holder)) best = { plan, by: holder.id };
   }
   return best;
 }
@@ -331,20 +343,40 @@ export async function flushUnreportedUsage(ctx: Ctx) {
   return { pending: rows.length, sent };
 }
 
+/** Usage per meter, each over its own period, in one query. */
+async function usedInPeriods(db: Db, orgId: string, wanted: { meter: string; start: Date; end: Date }[]) {
+  const used = new Map<string, number>();
+  if (!wanted.length) return used;
+  const rows = await db.query<{ i: number; used: number }>(
+    `select w.i, coalesce(sum(u.quantity),0)::float8 as used
+     from unnest($2::text[], $3::timestamptz[], $4::timestamptz[]) with ordinality as w(meter, s, e, i)
+     left join usage_events u on u.org_id=$1 and u.meter=w.meter and u.occurred_at >= w.s and u.occurred_at < w.e
+     group by w.i`,
+    [orgId, wanted.map((w) => w.meter), wanted.map((w) => w.start), wanted.map((w) => w.end)]);
+  for (const r of rows) used.set(`${Number(r.i) - 1}`, Number(r.used));
+  return used;
+}
+
+/** Plans, features and allowance used for every product: three queries, however many products. */
 export async function entitlements(db: Db, org: Org) {
-  const out: any[] = [];
-  for (const product of PRODUCTS) {
-    const { plan, sub, grantedBy } = await effectivePlan(db, org.id, product);
-    if (!plan) continue;
-    const { start, end } = periodFor(sub);
-    const meters: Record<string, { included: number; used: number }> = {};
-    for (const [m, included] of Object.entries(plan.included ?? {})) {
-      meters[m] = { included, used: await usedInPeriod(db, org.id, m, start, end) };
-    }
-    out.push({ product, plan: plan.id, status: sub?.status ?? (grantedBy ? "bundled" : "free"), grantedBy, seats: sub?.quantity ?? 1,
-      features: plan.features ?? [], overage: !!plan.overage && !!sub, period: { start, end }, meters });
-  }
-  return { orgId: org.id, credits_cents: await creditBalance(db, org.id), products: out };
+  const subs = await liveSubscriptions(db, org.id);
+  const resolved = PRODUCTS.map((product) => ({ product, ...resolvePlan(subs, product) })).filter((r) => r.plan);
+  const wanted: { meter: string; start: Date; end: Date }[] = [];
+  const slots = resolved.map((r) => {
+    const period = periodFor(r.sub);
+    const meters = Object.entries(r.plan!.included ?? {}).map(([meter, included]) => {
+      wanted.push({ meter, ...period });
+      return { meter, included, slot: wanted.length - 1 };
+    });
+    return { ...r, period, meters };
+  });
+  const used = await usedInPeriods(db, org.id, wanted);
+  const products = slots.map(({ product, plan, sub, grantedBy, period, meters }) => ({
+    product, plan: plan!.id, status: sub?.status ?? (grantedBy ? "bundled" : "free"), grantedBy, seats: sub?.quantity ?? 1,
+    features: plan!.features ?? [], overage: !!plan!.overage && !!sub, period,
+    meters: Object.fromEntries(meters.map((m) => [m.meter, { included: m.included, used: used.get(`${m.slot}`) ?? 0 }])),
+  }));
+  return { orgId: org.id, credits_cents: await creditBalance(db, org.id), products };
 }
 
 // ------------------------------------------------------------- prepaid credits
