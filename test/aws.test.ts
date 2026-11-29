@@ -58,6 +58,10 @@ describe("paymentNotice", () => {
     expect(card.ids).toEqual({ sessionId: "cs_1", purpose: "order", ref: "ord_1" });
     expect(JSON.stringify(card)).not.toContain("4242");
     expect(JSON.stringify(card)).not.toContain("amountCents");
+
+    const refund = paymentNotice({ kind: "charge.refunded", eventId: "evt_3", paymentIntentId: "pi_1", amountCents: 500, invoice: { id: "in_9", paidCents: 900 } });
+    expect(refund.ids).toEqual({ paymentIntentId: "pi_1", invoiceId: "in_9" });
+    expect(JSON.stringify(refund)).not.toContain("900");
   });
 });
 

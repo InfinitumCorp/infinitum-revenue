@@ -66,6 +66,9 @@ export function paymentNotice(event: PaymentEvent, result?: { duplicate?: boolea
     const value = asId(record[key]);
     if (value) ids[key] = value;
   }
+  // Refunds and disputes name the invoice they hit, nested with its amount; keep only the id.
+  const invoiceId = "invoice" in event ? asId(event.invoice?.id) : undefined;
+  if (invoiceId && !ids.invoiceId) ids.invoiceId = invoiceId;
   return { kind: event.kind, eventId: asId(event.eventId) ?? "unknown", duplicate: !!result?.duplicate, ids };
 }
 
