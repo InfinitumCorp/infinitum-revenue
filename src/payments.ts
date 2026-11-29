@@ -176,10 +176,14 @@ export class StripePayments implements PaymentProvider {
   }
 
   async refund(a: Parameters<PaymentProvider["refund"]>[0]) {
-    const r = await this.stripe.refunds.create(
-      { payment_intent: a.paymentIntentId, amount: a.amountCents },
-      { idempotencyKey: a.idempotencyKey });
-    return { id: r.id };
+    try {
+      const r = await this.stripe.refunds.create(
+        { payment_intent: a.paymentIntentId, amount: a.amountCents },
+        { idempotencyKey: a.idempotencyKey });
+      return { id: r.id };
+    } catch (err) {
+      throw isAmbiguous(err) ? new AmbiguousPaymentError(err) : err;
+    }
   }
 
   /**

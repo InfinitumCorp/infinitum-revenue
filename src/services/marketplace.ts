@@ -182,14 +182,22 @@ export async function cancelMission(ctx: Ctx, buyer: Org, missionId: string) {
   // Only funded missions collected money.
   const refundDue = m.previous_status === "open" ? unfilled * Number(m.reward_cents) + Math.floor(Number(m.fee_cents) * unfilled / m.slots) : 0;
   let refundId: string | null = null;
+  let refundError: string | undefined;
   if (refundDue > 0) {
     const payment = await paymentFor(ctx.db, "mission", m.id);
     if (payment) {
-      refundId = (await ctx.pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: refundDue, idempotencyKey: `mission_cancel_${m.id}` })).id;
+      try {
+        refundId = (await ctx.pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: refundDue, idempotencyKey: `mission_cancel_${m.id}` })).id;
+      } catch (err) {
+        // The mission is already cancelled; record what is owed rather than failing the request.
+        // A resend with the same idempotency key can't refund twice.
+        refundError = err instanceof Error ? err.message : String(err);
+        console.error("mission refund failed", m.id, err);
+      }
     }
   }
-  await audit(ctx.db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue, refundId });
-  // refundId is null only when the original payment cannot be matched; the refund then has to be issued manually.
+  await audit(ctx.db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue, refundId, ...(refundError ? { refundError } : {}) });
+  // refundId is null when the original payment cannot be matched or the refund call failed; it then has to be issued manually.
   return { missionId, refundDueCents: refundDue, refundId, refundIssued: refundId !== null || refundDue === 0 };
 }
 

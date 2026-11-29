@@ -139,3 +139,25 @@ describe("bank payouts with an unconfirmed transfer", () => {
     } finally { console.error = errors; console.warn = warn; }
   });
 });
+
+describe("mission cancellation when the refund call fails", () => {
+  it("still cancels, and says the refund is owed instead of failing", async () => {
+    const pay = new FakePayments();
+    const ctx: Ctx = { db, pay, config: { publicUrl: "https://infinitum.test", adminApiKey: ADMIN, tokenPayoutsEnabled: false } };
+    app = createApp(ctx);
+    const buyer = await signup("City", "government");
+    const m = (await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "Ramps", brief: "Photograph ramps",
+      permittedUse: "accessibility_mapping", rewardCents: 1000, slots: 2 })).body;
+    await app.request("/v1/webhooks/payments", { method: "POST", headers: { "stripe-signature": "test" }, body: JSON.stringify({ eventId: "evt_m",
+      kind: "checkout.completed", sessionId: "cs", paymentIntentId: "pi_m", purpose: "mission", ref: m.missionId, orgId: buyer.orgId, amountCents: 2400 }) });
+    pay.refund = async () => { throw new AmbiguousPaymentError(new Error("timeout")); };
+    const errors = console.error; console.error = () => {};
+    try {
+      const c = await call("POST", `/v1/missions/${m.missionId}/cancel`, buyer.apiKey);
+      expect(c.status).toBe(200);
+      expect(c.body).toMatchObject({ refundDueCents: 2400, refundId: null, refundIssued: false });
+    } finally { console.error = errors; }
+    const [a] = await db.query("select detail from audit_log where action='mission.cancelled'");
+    expect(JSON.parse(typeof a.detail === "string" ? a.detail : JSON.stringify(a.detail))).toMatchObject({ refundDueCents: 2400, refundError: expect.stringContaining("timeout") });
+  });
+});
