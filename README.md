@@ -12,7 +12,7 @@ See [MONETIZATION.md](MONETIZATION.md) for the strategy behind it.
 
 ```bash
 npm install
-npm test          # 13 end-to-end API tests on embedded Postgres + fake payments
+npm test          # end-to-end API tests on embedded Postgres + fake payments, and the Stripe adapter against a fake Stripe API
 npm run dev       # http://localhost:8787, data in ./.data, fake payments
 ```
 
@@ -128,4 +128,4 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 - Cancelling a mission refunds the unspent budget automatically; if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
 - Token settlement (on-chain payouts via FIRM Wallet) is not implemented; token payouts stay `pending`.
 - No end-user UI; this is the API the site and products call.
-- Not yet run against live Stripe; the Stripe adapter is typechecked, but only the fake provider is exercised by tests.
+- Not yet run against live Stripe. `test/stripe-adapter.test.ts` runs the real Stripe SDK (request encoding, idempotency keys, webhook signatures, catalog sync) against a fake Stripe HTTP API, but the response shapes there are hand-written. Do one test-mode pass (`sk_test_...`, `stripe listen --forward-to`) before going live.
