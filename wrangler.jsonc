@@ -11,6 +11,8 @@
   // Global users run on US servers (Ashburn, Virginia); Russia is served by the ru.* copies on Yandex Cloud.
   "placement": { "region": "gcp:us-east4" },
   "compatibility_flags": ["nodejs_compat"],
+  // The embedded test database never runs on Workers; keep it out of the bundle.
+  "alias": { "@electric-sql/pglite": "./src/stubs/pglite.ts" },
   "observability": { "enabled": true },
   // Was a Vercel Cron: report metered usage to Stripe every 15 minutes.
   "triggers": { "crons": ["*/15 * * * *"] },
