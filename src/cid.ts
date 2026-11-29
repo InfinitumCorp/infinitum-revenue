@@ -29,16 +29,22 @@ export function createCidVerifier(opts: {
   fetch?: typeof fetch;
   /** JWKS cache lifetime. */
   ttlMs?: number;
+  /**
+   * Least time between refetches forced by an unknown `kid` (key rotation). Stops a stream of
+   * tokens with made-up key ids from turning into one JWKS request each.
+   */
+  minRefreshMs?: number;
   now?: () => number;
 }): CidVerifier {
   const issuer = opts.issuer.replace(/\/+$/, "");
   const doFetch = opts.fetch ?? fetch;
   const ttl = opts.ttlMs ?? 10 * 60_000;
+  const minRefresh = opts.minRefreshMs ?? 30_000;
   const now = opts.now ?? Date.now;
   let cache: { at: number; keys: Jwk[] } | null = null;
 
   const keys = async (force = false): Promise<Jwk[]> => {
-    if (!force && cache && now() - cache.at < ttl) return cache.keys;
+    if (cache && now() - cache.at < (force ? minRefresh : ttl)) return cache.keys;
     const res = await doFetch(`${issuer}/protocol/openid-connect/certs`);
     if (!res.ok) throw new Error(`Cumulus ID JWKS fetch failed: ${res.status}`);
     const body = (await res.json()) as { keys?: Jwk[] };

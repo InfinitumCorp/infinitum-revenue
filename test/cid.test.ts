@@ -40,6 +40,28 @@ describe("Cumulus ID token verification", () => {
     expect(await verify("ik_not_a_jwt")).toBeNull();
     expect(fetches).toBeGreaterThan(0);
   });
+
+  it("picks up a rotated key, but refetches for unknown key ids at most once per window", async () => {
+    const oldKey = await keyPair(), newKey = await keyPair();
+    let clock = 1_000_000_000_000, fetches = 0, served = [oldKey.jwk];
+    const fakeFetch = (async () => { fetches++; return new Response(JSON.stringify({ keys: served })); }) as typeof fetch;
+    const verify = createCidVerifier({ issuer: ISSUER, fetch: fakeFetch, now: () => clock, minRefreshMs: 30_000 });
+    const claims = (exp: number) => ({ iss: ISSUER, sub: "u", exp });
+    const t = () => Math.floor(clock / 1000) + 300;
+
+    expect(await verify(await oldKey.sign(claims(t())))).not.toBeNull();
+    expect(fetches).toBe(1);
+    // A flood of made-up key ids costs no JWKS requests inside the window.
+    for (let i = 0; i < 20; i++) expect(await verify(await oldKey.sign(claims(t()), `bogus-${i}`))).toBeNull();
+    expect(fetches).toBe(1);
+
+    // The issuer rotates to a new key (same kid label "k1" is reused by keyPair, so give it its own).
+    const rotated = { ...newKey.jwk, kid: "k2" };
+    served = [rotated];
+    clock += 31_000;
+    expect(await verify(await newKey.sign(claims(t()), "k2"))).not.toBeNull();
+    expect(fetches).toBe(2);
+  });
 });
 
 describe("customer API with a Cumulus ID token", () => {

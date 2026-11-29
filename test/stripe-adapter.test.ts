@@ -106,11 +106,15 @@ describe("Stripe adapter: outbound calls", () => {
 
   it("sends, finalises and emails an invoice", async () => {
     const { pay, reqs, last } = fakeStripe();
-    const inv = await pay.sendInvoice({ customerId: "cus_1", description: "Milestone 1", amountCents: 50000, dueDays: 30, metadata: { milestone_id: "ms_1" } });
+    const inv = await pay.sendInvoice({ customerId: "cus_1", description: "Milestone 1", amountCents: 50000, dueDays: 30, metadata: { milestone_id: "ms_1" },
+      idempotencyKey: "milestone_ms_1" });
     expect(inv).toEqual({ id: "in_1", url: "https://invoice.stripe.test/in_1" });
     expect(reqs.map((r) => r.path).filter((p) => p.includes("invoice"))).toEqual(["/v1/invoices", "/v1/invoiceitems", "/v1/invoices/in_1/finalize", "/v1/invoices/in_1/send"]);
     expect(last("/v1/invoices").params.get("metadata[milestone_id]")).toBe("ms_1");
     expect(last("/v1/invoiceitems").params.get("amount")).toBe("50000");
+    // Every step carries its own idempotency key, so a repeated call can't send a second invoice.
+    expect(reqs.filter((r) => r.path.includes("invoice")).map((r) => r.headers.get("idempotency-key")))
+      .toEqual(["milestone_ms_1_create", "milestone_ms_1_item", "milestone_ms_1_finalize", "milestone_ms_1_send"]);
   });
 
   it("reports meter events by customer id, and opens portal and Connect onboarding", async () => {

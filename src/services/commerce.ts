@@ -49,6 +49,7 @@ export async function invoiceOrderBalance(ctx: Ctx, orderId: string) {
   const inv = await ctx.pay.sendInvoice({
     customerId: await ensureCustomerId(ctx, org), description: `Balance for order ${o.id}`,
     amountCents: Number(o.balance_cents), dueDays: 14, metadata: { order_id: o.id, org_id: o.org_id },
+    idempotencyKey: `order_balance_${o.id}`,
   });
   await audit(ctx.db, o.org_id, "admin", "order.balance_invoiced", { orderId, invoiceId: inv.id });
   return inv;

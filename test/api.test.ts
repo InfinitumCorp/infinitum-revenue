@@ -250,6 +250,18 @@ describe("contracts, licences, referrals", () => {
     expect((await call("GET", "/v1/engagements", army.apiKey)).body[0].milestones[0].status).toBe("paid");
   });
 
+  it("keeps milestones in the agreed order and invoices each one with its own idempotency key", async () => {
+    const corp = await signup("Corp");
+    const titles = ["Phase 1", "Phase 2", "Phase 10", "Acceptance"];
+    const e = await call("POST", "/v1/admin/engagements", ADMIN, { orgId: corp.orgId, practice: "it_consulting", title: "Migration",
+      milestones: titles.map((title) => ({ title, amountCents: 1000 })) });
+    expect(e.body.milestones.map((m: any) => m.title)).toEqual(titles);
+    expect((await call("GET", "/v1/engagements", corp.apiKey)).body[0].milestones.map((m: any) => m.title)).toEqual(titles);
+    await call("POST", `/v1/admin/milestones/${e.body.milestones[2].id}/invoice`, ADMIN);
+    expect(pay.calls.find((c) => c.op === "sendInvoice")!.args.idempotencyKey).toBe(`milestone_${e.body.milestones[2].id}`);
+    expect((await call("POST", `/v1/admin/milestones/${e.body.milestones[2].id}/invoice`, ADMIN)).status).toBe(409);
+  });
+
   it("issues verifiable licences and detects tampering and revocation", async () => {
     const o = await signup("DC");
     const l = await call("POST", "/v1/admin/licences", ADMIN, { orgId: o.orgId, product: "throne", edition: "rack_onprem", seats: 50, days: 365 });

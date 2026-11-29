@@ -5,7 +5,27 @@ import type { Ctx } from "./context.js";
 import { createApp } from "./app.js";
 import { emptyGeoIndex, loadGeoDatasets, type GeoIndex } from "./geo/dat.js";
 import { geoDataDir, readPersistedGeoRouting, resolveGeoEnabled } from "./geo/settings.js";
-import { createCidVerifier, DEFAULT_CID_ISSUER } from "./cid.js";
+import { createCidVerifier, DEFAULT_CID_ISSUER, type CidVerifier } from "./cid.js";
+
+// Workers boot the app on every request, but module state lives as long as the isolate. Keep the
+// Stripe client (price lookups) and the Cumulus ID verifier (JWKS) here so their caches survive.
+let stripeMemo: { key: string; pay: StripePayments } | null = null;
+let cidMemo: { key: string; verify: CidVerifier } | null = null;
+
+function stripeFromEnv() {
+  const key = `${process.env.STRIPE_SECRET_KEY}\n${process.env.STRIPE_WEBHOOK_SECRET}`;
+  if (stripeMemo?.key !== key) stripeMemo = { key, pay: StripePayments.fromEnv() };
+  return stripeMemo.pay;
+}
+
+function cidFromEnv(): CidVerifier | undefined {
+  if (process.env.CUMULUS_ID_ISSUER === "off") return undefined;
+  const issuer = process.env.CUMULUS_ID_ISSUER || DEFAULT_CID_ISSUER;
+  const audiences = (process.env.CUMULUS_ID_AUDIENCES ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const key = `${issuer}\n${audiences.join(",")}`;
+  if (cidMemo?.key !== key) cidMemo = { key, verify: createCidVerifier({ issuer, audiences }) };
+  return cidMemo.verify;
+}
 
 /**
  * Builds the app from environment variables. Without DATABASE_URL / STRIPE_SECRET_KEY it runs fully local.
@@ -22,7 +42,7 @@ export async function bootFromEnv(opts: { worker?: boolean } = {}) {
     if (process.env.DATABASE_URL) await db.exec(`create schema if not exists ${DB_SCHEMA}`);
     await migrate(db);
   }
-  const pay = process.env.STRIPE_SECRET_KEY ? StripePayments.fromEnv() : new FakePayments();
+  const pay = process.env.STRIPE_SECRET_KEY ? stripeFromEnv() : new FakePayments();
   if (process.env.NODE_ENV === "production" && pay instanceof FakePayments) throw new Error("STRIPE_SECRET_KEY is required in production");
   const adminApiKey = process.env.ADMIN_API_KEY ?? "";
   if (adminApiKey.length < 32) console.warn("ADMIN_API_KEY missing or shorter than 32 chars: admin routes are effectively disabled.");
@@ -53,10 +73,7 @@ export async function bootFromEnv(opts: { worker?: boolean } = {}) {
       recaptchaSecretKey: process.env.RECAPTCHA_SECRET_KEY?.trim() || undefined,
     },
     // Cumulus ID sign-in for product apps. CUMULUS_ID_ISSUER=off disables it.
-    cid: process.env.CUMULUS_ID_ISSUER === "off" ? undefined : createCidVerifier({
-      issuer: process.env.CUMULUS_ID_ISSUER || DEFAULT_CID_ISSUER,
-      audiences: (process.env.CUMULUS_ID_AUDIENCES ?? "").split(",").map((s) => s.trim()).filter(Boolean),
-    }),
+    cid: cidFromEnv(),
   };
   attachAws(ctx);
   return { ctx, app: createApp(ctx) };

@@ -35,10 +35,10 @@ export async function createEngagement(ctx: Ctx, a: {
     const confidential = a.confidential ?? CONFIDENTIAL_BY_DEFAULT.has(a.practice);
     await db.query("insert into engagements (id, org_id, practice, title, confidential, status) values ($1,$2,$3,$4,$5,'active')",
       [id, org.id, a.practice, a.title, confidential]);
-    for (const m of a.milestones) {
+    for (const [i, m] of a.milestones.entries()) {
       if (!Number.isInteger(m.amountCents) || m.amountCents <= 0) fail(400, "bad_amount", "Milestone amountCents must be a positive integer");
-      await db.query("insert into milestones (id, engagement_id, title, amount_cents, due_days) values ($1,$2,$3,$4,$5)",
-        [newId("ms"), id, m.title, m.amountCents, m.dueDays ?? 30]);
+      await db.query("insert into milestones (id, engagement_id, title, amount_cents, due_days, position) values ($1,$2,$3,$4,$5,$6)",
+        [newId("ms"), id, m.title, m.amountCents, m.dueDays ?? 30, i + 1]);
     }
     await audit(db, org.id, "admin", "engagement.created", { id, practice: a.practice });
     return getEngagement(db, id);
@@ -48,7 +48,7 @@ export async function createEngagement(ctx: Ctx, a: {
 export async function getEngagement(db: Db, id: string) {
   const [e] = await db.query("select * from engagements where id=$1", [id]);
   if (!e) fail(404, "engagement_not_found", "Engagement not found");
-  e.milestones = await db.query("select * from milestones where engagement_id=$1 order by title", [id]);
+  e.milestones = await db.query("select * from milestones where engagement_id=$1 order by position nulls last, title", [id]);
   return e;
 }
 
@@ -65,7 +65,8 @@ export async function invoiceMilestone(ctx: Ctx, milestoneId: string) {
   const org = await getOrg(ctx.db, m.org_id);
   const description = m.confidential ? `Advisory services — ref ${m.engagement_id}` : `${m.engagement_title}: ${m.title}`;
   const inv = await ctx.pay.sendInvoice({ customerId: await ensureCustomerId(ctx, org), description,
-    amountCents: Number(m.amount_cents), dueDays: m.due_days, metadata: { milestone_id: m.id, org_id: org.id } });
+    amountCents: Number(m.amount_cents), dueDays: m.due_days, metadata: { milestone_id: m.id, org_id: org.id },
+    idempotencyKey: `milestone_${m.id}` });
   await ctx.db.query("update milestones set status='invoiced', provider_invoice_id=$2, invoice_url=$3 where id=$1", [m.id, inv.id, inv.url]);
   return inv;
 }

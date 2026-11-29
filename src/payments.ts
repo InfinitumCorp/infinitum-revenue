@@ -25,8 +25,9 @@ export interface PaymentProvider {
     successUrl: string; cancelUrl: string }): Promise<{ id: string; url: string }>;
   paymentCheckout(a: { customerId: string; orgId: string; purpose: string; ref: string; items: LineItem[];
     successUrl: string; cancelUrl: string }): Promise<{ id: string; url: string }>;
+  /** `idempotencyKey` makes a repeat call (double click, retry) return the same invoice instead of a second one. */
   sendInvoice(a: { customerId: string; description: string; amountCents: number; dueDays: number;
-    metadata: Record<string, string> }): Promise<{ id: string; url: string }>;
+    metadata: Record<string, string>; idempotencyKey: string }): Promise<{ id: string; url: string }>;
   reportUsage(a: { customerId: string; meter: string; quantity: number; identifier: string; timestamp: Date }): Promise<void>;
   billingPortal(customerId: string, returnUrl: string): Promise<string>;
   connectOnboarding(a: { existingAccountId?: string | null; email?: string | null; returnUrl: string }): Promise<{ accountId: string; url: string }>;
@@ -116,13 +117,17 @@ export class StripePayments implements PaymentProvider {
   }
 
   async sendInvoice(a: Parameters<PaymentProvider["sendInvoice"]>[0]) {
+    const k = a.idempotencyKey;
     const inv = await this.stripe.invoices.create({
       customer: a.customerId, collection_method: "send_invoice", days_until_due: a.dueDays,
       metadata: a.metadata, auto_advance: true,
-    });
-    await this.stripe.invoiceItems.create({ customer: a.customerId, invoice: inv.id, amount: a.amountCents, currency: "usd", description: a.description });
-    const sent = await this.stripe.invoices.finalizeInvoice(inv.id!);
-    await this.stripe.invoices.sendInvoice(sent.id!);
+    }, { idempotencyKey: `${k}_create` });
+    await this.stripe.invoiceItems.create({ customer: a.customerId, invoice: inv.id, amount: a.amountCents, currency: "usd", description: a.description },
+      { idempotencyKey: `${k}_item` });
+    // A replayed call can find the invoice already finalised or sent; those steps are then skipped.
+    const sent = inv.status === "draft" || !inv.status
+      ? await this.stripe.invoices.finalizeInvoice(inv.id!, {}, { idempotencyKey: `${k}_finalize` }) : inv;
+    await this.stripe.invoices.sendInvoice(sent.id!, {}, { idempotencyKey: `${k}_send` });
     return { id: sent.id!, url: sent.hosted_invoice_url ?? "" };
   }
 
