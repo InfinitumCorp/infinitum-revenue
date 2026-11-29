@@ -211,6 +211,30 @@ describe("data marketplace", () => {
     expect(pay.calls.find((x) => x.op === "refund")!.args).toMatchObject({ paymentIntentId: "pi_mission", amountCents: 1800 });
   });
 
+  it("a cancelled mission accepts no more submissions, and a failed refund is reported, not lost", async () => {
+    const buyer = await signup("County", "government");
+    const seller = await signup("Snapper", "individual");
+    const m = await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "Curb cuts", brief: "Photograph curb cuts",
+      permittedUse: "accessibility_mapping", rewardCents: 1000, slots: 2 });
+    await webhook({ kind: "checkout.completed", sessionId: "cs", paymentIntentId: "pi_m2", purpose: "mission", ref: m.body.missionId, orgId: buyer.orgId, amountCents: 2400 } as any);
+    await call("POST", "/v1/consents", seller.apiKey, { product: "hrvst" });
+    const a = await call("POST", "/v1/marketplace/assets", seller.apiKey, { product: "hrvst", title: "Cut at 3rd", permittedUses: ["accessibility_mapping"], priceCents: 500, contentHash: "sha256:" + "c".repeat(64) });
+    const s = await call("POST", `/v1/missions/${m.body.missionId}/submissions`, seller.apiKey, { assetId: a.body.id });
+
+    pay.refund = async () => { throw new Error("stripe down"); };
+    const c = await call("POST", `/v1/missions/${m.body.missionId}/cancel`, buyer.apiKey);
+    expect(c.status).toBe(200);
+    expect(c.body).toMatchObject({ refundDueCents: 2400, refundId: null, refundIssued: false });
+    const [log] = await db.query("select detail from audit_log where action='mission.cancelled'");
+    expect(log.detail).toMatchObject({ refundError: "stripe down" });
+
+    const r = await call("POST", `/v1/submissions/${s.body.id}/review`, buyer.apiKey, { accept: true });
+    expect(r.status).toBe(409);
+    expect(r.body.error.code).toBe("mission_not_open");
+    expect((await call("GET", "/v1/earnings", seller.apiKey)).body).toEqual({ availableCents: 0, pendingCents: 0 });
+    expect((await call("POST", `/v1/submissions/${s.body.id}/review`, buyer.apiKey, { accept: false })).body.status).toBe("rejected");
+  });
+
   it("does not pay the same earnings twice when recording a successful transfer fails", async () => {
     const seller = await signup("Payee", "individual");
     await call("POST", "/v1/payout-account", seller.apiKey, { method: "bank" });
