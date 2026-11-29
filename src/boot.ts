@@ -1,3 +1,4 @@
+import { attachAws } from "./aws.js";
 import { DB_SCHEMA, migrate, pgliteDb, postgresDb } from "./db.js";
 import { FakePayments, StripePayments } from "./payments.js";
 import type { Ctx } from "./context.js";
@@ -49,6 +50,7 @@ export async function bootFromEnv(opts: { worker?: boolean } = {}) {
       licenceSigningKeyPem: process.env.LICENCE_SIGNING_KEY?.replace(/\\n/g, "\n"),
       tokenPayoutsEnabled: process.env.TOKEN_PAYOUTS_ENABLED === "true",
       geoEnabled,
+      recaptchaSecretKey: process.env.RECAPTCHA_SECRET_KEY?.trim() || undefined,
     },
     // Cumulus ID sign-in for product apps. CUMULUS_ID_ISSUER=off disables it.
     cid: process.env.CUMULUS_ID_ISSUER === "off" ? undefined : createCidVerifier({
@@ -56,5 +58,6 @@ export async function bootFromEnv(opts: { worker?: boolean } = {}) {
       audiences: (process.env.CUMULUS_ID_AUDIENCES ?? "").split(",").map((s) => s.trim()).filter(Boolean),
     }),
   };
+  attachAws(ctx);
   return { ctx, app: createApp(ctx) };
 }

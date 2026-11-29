@@ -152,43 +152,122 @@ Not copied to Russia: defense products (AETHER, ARGUS, ODIN, E(O)N, infinitumdef
 **VEIL VPN nodes**
 - Security group `veil-vpn-sg` (`enp25m9l167b57r2sm1q`): SSH from the admin IP; 80/443; WireGuard UDP 51820; IKEv2 UDP 500/4500; OpenVPN UDP+TCP 1194; VLESS TCP 2053; Shadowsocks TCP+UDP 16080; agent TCP 9101 (the node's own nftables limits it to the control API); ICMP; all egress. Attached to infinitum-product-1/2/3 on 2026-11-11, alongside `infinitum-product-sg` (`enpcv3ntnffkgvkgv0a5`).
 - Names: `vpn-ru1/ru2/ru3.infinitumveilvpn.app` -> infinitum-product-1/2/3 (84.201.173.68, 153.51.166.190, 93.77.160.57), matching the existing `vpn-<region>` nodes. DNS for these is not created yet.
-- Staged on each node (2026-11-11): InfinitumCorp/veil-vpn cloned to `/opt/veil-vpn` (`d80886e`), and `/root/veil-node-ru.sh` (root-only) with that node's `NODE_ID`, `DOMAIN=vpn-ruN.infinitumveilvpn.app`, `CONTROL_IP` = Cloudflare's IPv4 ranges, and VLESS + Shadowsocks on. nginx is gone, so port 80 is free for provision.sh's certbot.
-- To finish a node (William): create the `vpn-ruN` A record (DNS only) → the node's IP; on the node put the control API's `TOKEN_SECRET` and `AGENT_SECRET` in `/root/veil.env` (chmod 600); run `sudo bash /root/veil-node-ru.sh`. Its log `/root/veil-provision.log` ends with the node's NODES entry, which contains node secrets: add it to the control Worker's `NODES` only, never to a repo.
+- Live since 2026-11-12: provisioned with veil-vpn `node/provision.sh` (`d80886e`) as `ru1-1`, `ru2-1`, `ru3-1` (`DOMAIN=vpn-ruN.infinitumveilvpn.app`, `CONTROL_IP` = Cloudflare's IPv4 ranges). Same protocols as the other VEIL servers: HTTPS proxy, WireGuard, IKEv2, OpenVPN. No VLESS or Shadowsocks, so their NODES entries hold no node secrets. `veil-node` active on all three; each answers on 443 with a Let's Encrypt cert valid to 2027-02-09.
+- The control API's `TOKEN_SECRET` and `AGENT_SECRET` were copied from veil-euw2 (`/etc/veil-node.env`) into `/root/veil.env` (root-only) on each node, never printed or stored elsewhere. Re-run setup with `sudo bash /root/veil-node-ru.sh`; log in `/root/veil-provision.log`.
+- DNS-only A records `vpn-ru1/2/3.infinitumveilvpn.app` → the three IPs.
+- Server list: InfinitumCorp/veil-vpn#21 adds them to `deploy/api/nodes.json` (tests pass). They show in the apps after it is merged and the Worker is redeployed (`cd deploy/api && npx cf deploy`), both with William's OK.
+- GCP firewall `veil-ssh-admin` (project veil-vpn-servers) now also allows SSH from 89.105.195.157 (this PC's new IP) beside 89.105.195.154. SSH to the GCP nodes is as `ubuntu`.
 
 **Quotas**
 - Static public IPs: limit 2, both used (fabric-russia, conjure-russia). Increase to 8 requested 2026-11-11 so russia-web, labyrinth-russia and the three nodes keep their IPs.
 
-## One server per product (decided 2026-11-12)
+## One Russia server per product (decided 2026-11-12)
 
-Decision (William, 2026-11-12): every Infinitum product in Russia gets its own server; nothing is shared.
-Visitors and clients who connect from Russia are served by that product's Russia server.
+Decision (William, 2026-11-12): every Infinitum product except the military ones gets its own server in Russia. Each product's Russian clients' data lives on that product's server, and Russian clients sign in to it. Only Russian clients' data goes there; nothing for other clients moves to Russia.
 
-Target layout:
+How Russian clients reach their server: by the residency on their Cumulus ID account, not by IP (IP is wrong behind a VPN). That needs a Russia instance of Cumulus ID holding Russian accounts, and each app's sign-in to route those accounts to its `-russia` server. This is a code change in InfinitumCorp/infinitum-nexus (the `cumulus-id` Worker) and in each app, still to do.
 
-| Product | Russia name | Server | Zone | Status |
-|---|---|---|---|---|
-| Conjure™ | conjure-ru.infinitumcorporation.ai | conjure-russia | a | own server (done) |
-| FabriC++ | ru.infinitumfabric.app | fabric-russia | d | own server (done) |
-| Labyrinth *LBRNTH™ | lbrnth.cumuluscloud.app | labyrinth-russia | e | own server (done) |
-| VEIL</>™ VPN | vpn-ru1/2/3.infinitumveilvpn.app | infinitum-product-1/2/3 | a/d/e | own servers (nodes staged) |
-| SCALVS.ai | ru.scalvs.app | **scalvs-russia** (new) | a | to create |
-| Infinitum Corporation site | ru.infinitumcorporation.ai | **corporation-russia** (new) | d | to create |
-| VEIL</>™ site | ru.infinitumveilvpn.app | **veil-russia** (russia-web, renamed) | e | rename after the other two leave |
-| Cumulus://ID sign-in | ru.id.cumuluscloud.app | **cumulus-id-russia** (new) | needs quota | to create (today on Google Cloud Run, europe-north1) |
+| Product | Server | Status |
+|---|---|---|
+| FabriC++ | `fabric-russia` | live |
+| Conjure | `conjure-russia` | live |
+| Labyrinth | `labyrinth-russia` | created, nothing installed |
+| VEIL</> VPN (servers) | `infinitum-product-1/2/3` | live (in the apps after veil-vpn#21) |
+| Cumulus://ID | `cumulus-id-russia` | running 2026-11-12 ([InfinitumCorp/cumulus-id-ru](https://github.com/InfinitumCorp/cumulus-id-ru)): separate issuer `https://ru-id.cumuluscloud.app/realms/cumulus`, zone a, IP 46.21.246.216 (dynamic). live over HTTPS; DNS `A ru-id` (DNS only, Cloudflare) added 2026-11-12, cert to 2027-02-10. Make the IP static before launch |
+| SCALVS.ai (app and ru.scalvs.app) | `scalvs-russia` | created 2026-11-12, zone d, internal 10.130.0.9, no public IP yet (8 GB if the OpenClaw model runs there) |
+| Cumulus://Mail | `cumulus-mail-russia` | created 2026-11-12, zone d, internal 10.130.0.32, no public IP yet |
+| Cumulus Vault | `cumulus-vault-russia` | created 2026-11-12, zone a, internal 10.128.0.17, no public IP yet |
+| Cumulus Data Exchange | `cumulus-exchange-russia` | created 2026-11-12, zone e, internal 10.131.0.23, no public IP yet (no Firmament/CDAT ledger until that check clears) |
+| [HRVST] | `hrvst-russia` | to create; repo [hrvst-ru](https://github.com/InfinitumCorp/hrvst-ru) ready, host `ru-hrvst.infinitumcorporation.ai`, signs in at Cumulus ID Russia (client `hrvst` added in infinitum-nexus#310, merged; `ru-id` needs a redeploy to pick it up) |
+| /CNDCTR/ (Architect) | `cndctr-russia` | on hold: it calls Claude (`ANTHROPIC_API_KEY`), which the no-Claude-in-Russia rule forbids |
+| ei·det·ic | `eidetic-russia` | on hold (review 2026-11-28): facial recognition needs a Russian biometric-law and US export check, and the repo holds the E(O)N package `packages/eon-rf-defense` |
+| Zerkalo | `zerkalo-russia` | to create (4 vCPU / 8 GB / 30 GB); repo [zerkalo-ru](https://github.com/InfinitumCorp/zerkalo-ru) ready, host `ru-zerkalo.infinitumcorporation.ai`, client `zerkalo` added in infinitum-nexus#310 (merged; redeploy `ru-id`). William confirmed it is non-military on 2026-11-28 |
+| VEIL</> VPN (site and API) | `veil-russia` | to create (moves ru.infinitumveilvpn.app off russia-web); repo [veil-ru](https://github.com/InfinitumCorp/veil-ru) ready: site `ru.infinitumveilvpn.app`, control API `ru-api.infinitumveilvpn.app` on SQLite, node list empty until the Russian nodes are moved to it |
+| Infinitum Corporation site | `infinitum-site-russia` | to create (moves ru.infinitumcorporation.ai off russia-web); repo [infinitum-site-ru](https://github.com/InfinitumCorp/infinitum-site-ru) ready |
+| Infinitum Academy | `academy-russia` | to create; repo [infinitum-academy-ru](https://github.com/InfinitumCorp/infinitum-academy-ru) ready, host `ru-academy.infinitumcorporation.ai` (sanctions/export check advised: irregular-warfare and counter-drone courses) |
+| PRPGND | `prpgnd-russia` | to create; repo [prpgnd-ru](https://github.com/InfinitumCorp/prpgnd-ru) ready, host `ru-prpgnd.infinitumcorporation.ai` |
+| VYRAL London | `vyral-russia` | to create; repo [vyral-london-ru](https://github.com/InfinitumCorp/vyral-london-ru) ready, host `ru-vyral.infinitumcorporation.ai` |
+| Aleph PR | `aleph-russia` | to create; repo [aleph-pr-ru](https://github.com/InfinitumCorp/aleph-pr-ru) ready, host `ru-aleph.infinitumcorporation.ai` |
+| Capital Chronicles | `capital-chronicles-russia` | to create; repo [capital-chronicles-ru](https://github.com/InfinitumCorp/capital-chronicles-ru) ready, host `ru-capital-chronicles.infinitumcorporation.ai` |
 
-- russia-web is not deleted: once SCALVS and the corporation site have moved off it, it serves only the VEIL site and is renamed `veil-russia`. Zone e is full (product-3, russia-web, labyrinth-russia), so this avoids a new VM there and avoids downtime.
-- Quota after the split: zone a 6/6 vCPU and 50/50 GB (product-1 10 + conjure 20 + scalvs 20), zone d 6/6 and 50/50 (product-2 10 + fabric 20 + corporation 20), zone e unchanged. Any further product server needs a quota increase first.
-- Static IPs: 10 wanted (fabric, conjure, labyrinth, scalvs, corporation, veil site, cumulus-id, 3 VPN nodes). The pending request is for 8: raise it to 10.
-- cumulus-id-russia has no zone with room: request +2 vCPU and +20 GB SSD in ru-central1-a (or e) on the Quotas page, then create it there. It is a small relay, so it can use `--cores 2 --core-fraction 20 --memory 2GB` if cost matters.
-- Cost: +2 servers at ~3,212 ₽/month each (2 vCPU 1,785.60 + 4 GB 950.40 + 20 GB SSD ~286 + IP 189.73), ~6,425 ₽/month more, plus snapshot storage.
+`russia-web` is retired once its three sites have moved to their own servers.
 
-Cut-over (each step needs William's OK: it creates paid VMs and changes DNS):
+### Static-site repos (2026-11-28)
 
-1. `bash infra/russia/create-product-server.sh scalvs-russia ru-central1-a scalvs` and `... corporation-russia ru-central1-d corporation`; after the quota increase, `... cumulus-id-russia <zone> cumulus-id` and run `infra/russia/cumulus-id-server.sh` on it.
-2. On each: `DOMAIN=ru.scalvs.app SITE=scalvs-ru bash static-site-server.sh` (or `scripts/setup-server.sh` in scalvs-ru) and `DOMAIN=ru.infinitumcorporation.ai SITE=infinitum-corporation-site bash static-site-server.sh`. Copy the files across (`rsync` from russia-web's `/var/www/<site>`).
-3. Register a GitHub runner `scalvs-russia` (labels `yandex-ru,scalvs-russia`, user `runner`) for InfinitumCorp/scalvs-ru, then merge the scalvs-ru change that moves the deploy job onto it.
-4. Move the Cloudflare DNS-only A records (`ru.scalvs.app`, `ru.infinitumcorporation.ai`) to the new IPs (TTL 300), re-run the setup scripts so they issue certs, then run the checks.
-5. On russia-web: remove the scalvs and corporation vhosts and `/var/www` folders, deregister its `russia-web` runner, rename the VM `veil-russia` (labels `product=veil,region=russia`) and the ssh shortcut.
+`aleph-pr-ru`, `capital-chronicles-ru`, `infinitum-site-ru` and `infinitum-academy-ru` share one layout: `site.env`
+(source repo, pinned commit, host, SSH name), `scripts/deploy.sh` (fetch and build on the PC, upload only browser
+files, run setup over SSH with retries; `DRY_RUN=1` packages only), `scripts/setup.sh` (nginx, one release per
+commit with 3 kept, HTTP until DNS points at the server, then Let's Encrypt, HSTS and security headers) and
+`scripts/check.sh`. The server needs no GitHub, npm or Node. Packaging was tested for all four (dry run); none is
+deployed yet because their servers do not exist. Products without their own domain use
+`ru-<product>.infinitumcorporation.ai`.
+
+PRPGND and VYRAL London (`prpgnd-ru`, `vyral-london-ru`) are server-rendered (TanStack Start). Their deploy builds
+Nitro's standalone Node server (`node_server` preset in a temporary copy; the source repos keep their Cloudflare
+Worker build) and runs it as a systemd service on `127.0.0.1:3000` behind nginx. Both were packaged and run from the
+package locally (200, right titles).
+
+`hrvst-ru` runs the [HRVST] Node app (no dependencies) as `hrvst.service` on port 7340 behind nginx. Data is in one
+file, `/var/lib/hrvst/hrvst.json`, copied nightly to `/var/backups/hrvst` (7 kept). Sign-in is at Cumulus ID Russia;
+billing is off and no AI or search keys are allowed. The API token is made on the server and never leaves it. Until
+the certificate exists HTTP answers 503, so no personal data is sent unencrypted. The package was tested locally
+(`/healthz` 200, issuer set, `/v1/board` 401 without a token).
+
+`veil-ru` puts VEIL</> VPN's site and its control API on `veil-russia`. The control API is veil-vpn's own
+`control/server.js` (Node 24, `node:sqlite`), on loopback only, so Russian users' sessions, wallets and payouts stay
+in `/var/lib/veil-control/veil.db`. Sign-in is at Cumulus ID Russia, Premium checks are off (the billing hub is
+abroad), and `/admin/` is not reachable from outside. A nightly timer closes the reward pool and backs up the
+database. Its node list starts empty. Moving `infinitum-product-1/2/3` from the global API to this one changes live
+VPN servers and is a separate step. Package and API were tested locally (pool close, sign-in issuer, 401s).
+
+`infra/russia/provision.sh` creates the servers for every ready repo (hrvst-ru, veil-ru, infinitum-site-ru,
+infinitum-academy-ru, prpgnd-ru, vyral-london-ru, aleph-pr-ru, capital-chronicles-ru, zerkalo-ru) in the standard shape (zerkalo-russia is larger, for its model), adds each
+boot disk to `daily-data-servers`, allows SSH from the PC's current IP, and prints the SSH entries and DNS records.
+It only prints commands unless `APPLY=1`; `STATIC=1` reserves static IPs. It needs `yc init` (William's sign-in) on
+the PC. Two blocks remain: the balance (new servers wait for a top-up) and the public-IP quota (8/8).
+
+Reviews on 2026-11-28 (read-only, at main):
+- **Zerkalo** (`a2464f6`; William cleared it as non-military on 2026-11-28 and it is built as `zerkalo-ru`: a web service with Cumulus ID Russia sign-in and llama.cpp + Qwen3-4B on the server, with no anthropic SDK, and it refuses to start with a Claude key). The original review: Python command-line tool, local files, no sign-in, no server. Without `ZERKALO_OPEN_WEIGHTS_URL`
+  it falls back to Claude (`llm.py:328`). Its README credits "Reflexive Control, Moscow" and it rehearses persuasion
+  campaigns. Held until William decides it is not military. If it goes ahead: a web server with Cumulus ID Russia
+  sign-in, a local model (Ollama) with no Claude fallback, and the `anthropic` dependency removed.
+- **ei·det·ic** (`51baab7`): Hono API on Postgres with biometric template files, Cumulus ID sign-in with a configurable
+  issuer. Held for a biometric-law and export check, and because it carries the E(O)N package `packages/eon-rf-defense`.
+  If cleared, the -ru copy also needs Amplitude made switchable (`packages/analytics/src/index.ts:13,22`), the Stripe
+  billing panel turned off, the API bundled, and `DEMO_MODE=false`.
+- **Cumulus://Mail** (`apps/cumulus-mail`): the Node server keeps everything in files under `MAIL_DATA_DIR` and signs in
+  at `CUMULUS_ID_ISSUER` (client `cumulus-mail`). It cannot send or receive outside mail on its own: inbound is
+  Cloudflare Email Routing and outbound is Cloudflare Email Sending, both Worker-only. A Russia copy needs code: an
+  inbound adapter (Postfix on 25), an outbound sender (a Russian relay on 587, since Yandex blocks 25 by default),
+  SPF/DKIM/DMARC, billing turned off (it calls the revenue Worker), and a Russia mail domain matching `ru-id`.
+  That code is in infinitum-nexus#318 (`feat/cumulus-mail-node-russia`: Postfix in, SMTP out, billing switch), merged
+  2026-11-28. Still needed: the relay account, the mail domain and its DNS records.
+- **Cumulus Data Exchange**: `apps/data-exchange` is a 142-line file-store API with no sign-in, and it makes a new
+  ledger signer on every start. The real console is InfinitumCorp/cumulus-exchange (Postgres, Keycloak, SeaweedFS).
+  Pick the base first, then add Cumulus ID Russia sign-in.
+- **Cumulus Vault** (InfinitumCorp/cumulus-vault): a Python command-line tool for the user's own computer, with no server
+  to host. `cumulus-vault-russia` has nothing to run until a hosted Vault exists.
+
+Billing on 2026-11-25: balance -1,097.38 ₽ against a -1,800 ₽ suspension threshold, November spend 17,212.82 ₽
+(about 1,230 ₽ a day). New servers wait for a top-up. Quota on 2026-11-25: 12/30 instances, 24/72 vCPU; public IPs
+8/8 and static IPs 2/2 (increase to 24 each requested that day).
+
+
+Not in Russia:
+- Military: AETHER, >_ARGUS, ODIN° (and ODIN DAEMON, Command Core), E(O)N, Infinitum Defense site, Flower/POLLEN fleet operations.
+- Internal tools, not products sold to clients: 1MIND, THRONE//OS, personal sites.
+- Firmament / $FIRM: still held for the sanctions and securities check.
+- VEIL browser (veil-phase1): Tor-first, and Russia blocks Tor; its start page carries a Tor guarantee.
+
+Each new server: standard-v3, 2 vCPU 100%, 4 GB, 20 GB network-ssd, Ubuntu 24.04, `infinitum-product-sg`, labels `product=<name>,region=russia`, a static IP, its disk added to `daily-data-servers` snapshots, and its own public `<product>-ru` repo (setup, TLS, backups, `check.sh`, no secrets) like fabric-ru and conjure-ru.
+
+Quota request `atdoucumc9trjkpo5irg` (2026-11-12, filed from Cloud Shell with `yc quota-manager`): approved at once for 24 vCPU and 200 GB SSD per zone a/d/e, 30 instances, 200 snapshots. Still pending review: 96 GB RAM per zone, 30 public IPs (`vpc.externalAddresses.count`, was 8, now 8/8 used) and 25 static IPs (still 2; the 2026-11-11 request for 8 was not granted). RAM at 16 GB per zone is what stops more servers today; public IPs are what stops the 4 new internal-only servers from being reachable.
+
+All five servers made on 2026-11-12: standard-v3 2 vCPU 100%, 4 GB, 20 GB network-ssd, Ubuntu 24.04, `infinitum-product-sg`, user `yc-user` with the `yandex_infinitum` key, boot disks added to `daily-data-servers`. SSH entries are in `~/.ssh/config` on William's PC (the internal-only ones jump through `russia-web`).
+
+SSH admin IPs: `infinitum-product-sg` allows port 22 from both of William's IPs, 89.105.195.157 and 89.105.195.154 (the .154 rule `ssh-admin-alt` added 2026-11-12). SSH from the PC to Russia is flaky at times ("timed out during banner exchange" while the server is idle); retrying works.
+
+Cost: about 3,200 ₽ per server per month with a 20 GB disk and a static IP, so about 51,000 ₽ a month for the 16 new ones, on top of the current servers.
 
 ## Connections from Russia go to the Russia servers
 
@@ -218,6 +297,15 @@ Rules for the runners:
 - One runner per repo per server (personal account, so no org-level runners), run as a non-root `runner` user, ephemeral where possible.
 - Raise the SSD quota to 30–50 GB per zone first; 7 GB free is too little for node_modules/Docker builds.
 - Excluded from these runners: defense products (AETHER, infinitumdefense.com, E(O)N).
+
+## OpenClaw capability test on russia-web (2026-11-12)
+
+Temporary, approved by William; everything was removed afterwards (user `octest`, `/opt/openclaw-test`, ports 11434/18789). Purpose: can a Yandex server in Russia run SCALVS.ai's OpenClaw engine (InfinitumCorp/scalvs-ai#22)?
+
+- Downloads from Russia without a VPN all worked: nodejs.org (3 s), Ollama 0.40.16 from GitHub (1.4 GB, ~10 min), the `qwen3:0.6b` model from Ollama's registry (~40 s), OpenClaw from npm (~2 min), scalvs-ai from GitHub.
+- The OpenClaw gateway started and answered on 127.0.0.1:18789.
+- The model did not run: OpenClaw asks for a 32k-token context, and with the gateway up the 2 vCPU / 4 GB server ran out of memory. The kernel killed only the test's `llama-server`. nginx and the three sites stayed up.
+- Conclusion: a 4 GB server can host the gateway but not the model as well. For an all-Russia OpenClaw setup, run the model on a server with 8 GB or more (or a GPU), or put the gateway here and the model elsewhere.
 
 ## Follow-ups
 
