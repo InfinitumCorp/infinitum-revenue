@@ -146,7 +146,8 @@ export async function submitToMission(db: Db, contributor: Org, missionId: strin
 
 export async function reviewSubmission(db: Db, buyer: Org, submissionId: string, accept: boolean) {
   return db.tx(async (tx) => {
-    const [s] = await tx.query(`select s.*, m.buyer_org_id, m.reward_cents, m.slots, m.slots_filled, m.product, m.permitted_use
+    const [s] = await tx.query(`select s.*, m.buyer_org_id, m.reward_cents, m.slots, m.slots_filled, m.product, m.permitted_use,
+        m.status as mission_status
       from mission_submissions s join missions m on m.id=s.mission_id where s.id=$1 for update of m`, [submissionId]);
     if (!s || s.buyer_org_id !== buyer.id) fail(404, "submission_not_found", "Submission not found");
     if (s.status !== "submitted") fail(409, "already_reviewed", "Submission already reviewed");
@@ -155,6 +156,8 @@ export async function reviewSubmission(db: Db, buyer: Org, submissionId: string,
       return { status: "rejected" };
     }
     if (s.slots_filled >= s.slots) fail(409, "mission_full", "All mission slots are filled");
+    // A cancelled (refunded) or never-funded mission has no budget behind the reward.
+    if (s.mission_status !== "open") fail(409, "mission_not_open", `Mission is ${s.mission_status}; only open missions can accept work`);
     await tx.query("update mission_submissions set status='accepted' where id=$1", [submissionId]);
     await tx.query(`update missions set slots_filled=slots_filled+1,
       status = case when slots_filled+1 >= slots then 'closed' else status end where id=$1`, [s.mission_id]);

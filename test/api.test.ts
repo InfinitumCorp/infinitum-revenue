@@ -226,6 +226,27 @@ describe("data marketplace", () => {
     expect(pay.calls.find((x) => x.op === "refund")!.args).toMatchObject({ paymentIntentId: "pi_mission", amountCents: 1800 });
   });
 
+  it("does not let a buyer accept work on a mission they cancelled and were refunded for", async () => {
+    const buyer = await signup("Agency", "government");
+    const seller = await signup("Walker2", "individual");
+    const m = await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "Kerbs", brief: "Photograph kerbs",
+      permittedUse: "accessibility_mapping", rewardCents: 1500, slots: 2 });
+    await webhook({ kind: "checkout.completed", sessionId: "cs", paymentIntentId: "pi_m2", purpose: "mission", ref: m.body.missionId, orgId: buyer.orgId, amountCents: 3600 } as any);
+    await call("POST", "/v1/consents", seller.apiKey, { product: "hrvst" });
+    const a = await call("POST", "/v1/marketplace/assets", seller.apiKey, { product: "hrvst", title: "Kerb", permittedUses: ["accessibility_mapping"], priceCents: 500, contentHash: "sha256:" + "b".repeat(64) });
+    const s = await call("POST", `/v1/missions/${m.body.missionId}/submissions`, seller.apiKey, { assetId: a.body.id });
+
+    const c = await call("POST", `/v1/missions/${m.body.missionId}/cancel`, buyer.apiKey);
+    expect(c.body.refundDueCents).toBe(3600); // nothing accepted yet, so the whole payment goes back
+
+    const r = await call("POST", `/v1/submissions/${s.body.id}/review`, buyer.apiKey, { accept: true });
+    expect(r.status).toBe(409);
+    expect(r.body.error.code).toBe("mission_not_open");
+    expect((await call("GET", "/v1/earnings", seller.apiKey)).body).toMatchObject({ availableCents: 0, pendingCents: 0 });
+    // Rejecting is still allowed so the contributor gets an answer.
+    expect((await call("POST", `/v1/submissions/${s.body.id}/review`, buyer.apiKey, { accept: false })).body.status).toBe("rejected");
+  });
+
   it("does not pay the same earnings twice when recording a successful transfer fails", async () => {
     const seller = await signup("Payee", "individual");
     await call("POST", "/v1/payout-account", seller.apiKey, { method: "bank" });
