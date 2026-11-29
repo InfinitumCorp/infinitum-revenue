@@ -51,8 +51,8 @@ Set secrets with `npx wrangler secret put <NAME>` (or in the Cloudflare dashboar
 | `CUMULUS_ID_AUDIENCES` | var | Optional comma-separated client ids; when set, a token's `azp`/`aud` must match one. |
 | `CRON_SECRET` | secret | Protects the manual `GET /cron/flush-usage` route. The Worker's own cron trigger doesn't need it. |
 | `RECAPTCHA_SECRET_KEY` | secret, optional | Standard reCAPTCHA v2/v3 secret (`https://www.google.com/recaptcha/api/siteverify`). Not reCAPTCHA Enterprise. When set, `POST /v1/signup` requires a token in the `X-Recaptcha-Token` header or a `recaptchaToken` JSON field. v2 passes on `success`; v3 must also score at least 0.5. Unset leaves signup unchanged. The site key stays in the product frontend. Checkout, portal and webhook routes are not challenged. |
-| `PUBLIC_URL` | var | Fallback Checkout / portal landing pages (`/billing/success`, `/billing/cancelled`, `/billing`). |
-| `RETURN_HOSTS` | var | Comma-separated product domains apps may pass as `returnUrl` on checkout, credits and portal calls; these origins also get CORS on the customer API. |
+| `PUBLIC_URL` | var | Fallback Checkout / portal / payout-onboarding landing pages (`/billing/success`, `/billing/cancelled`, `/billing`, `/billing/payouts`). |
+| `RETURN_HOSTS` | var | Comma-separated product domains apps may pass as `returnUrl` on subscription, credit, order, data-licence and mission checkouts, the billing portal and payout onboarding; these origins also get CORS on the customer API. Without a `returnUrl`, users land on the API's own `/billing/*` pages. |
 | `STRIPE_AUTOMATIC_TAX` | var | `true` to enable Stripe Tax (default `false` in `wrangler.jsonc`). |
 | `TOKEN_PAYOUTS_ENABLED` | var | Leave `false` until the token programme has had legal review. |
 | `INFINITUM_GEO_ENABLED` | var | `true` forces geo routing on. `false` forces it off. When unset, the persisted toggle is used. Default off. |

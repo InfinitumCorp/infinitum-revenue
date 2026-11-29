@@ -21,6 +21,7 @@ type Env = { Variables: { org: billing.Org } };
 
 const kind = z.enum(["individual", "business", "government", "military"]);
 const product = z.enum(PRODUCTS);
+const returnUrl = z.string().max(2000).optional();
 
 export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}) {
   // @conjure: live Conjure forecasts for an org (CONJURE_URL + CONJURE_PRODUCT_KEY).
@@ -104,6 +105,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
 <body><main><h1>${title}</h1><p>${text}</p></main></body></html>`;
   app.get("/billing/success", (c) => c.html(page("Payment complete", "Thank you. Your plan is active. You can close this tab and return to the app.")));
   app.get("/billing/cancelled", (c) => c.html(page("Checkout cancelled", "No charge was made. You can close this tab and return to the app.")));
+  app.get("/billing/payouts", (c) => c.html(page("Payout account", "Your payout details were sent to our payments partner. You can close this tab and return to the app.")));
   app.get("/billing", (c) => c.html(page("Billing updated", "Your billing settings are saved. You can close this tab and return to the app.")));
 
   app.get("/v1/catalog", (c) => c.json({
@@ -250,7 +252,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
 
   v1.post("/orders", async (c) => {
     const b = await body(c, z.object({ items: z.array(z.object({ sku: z.string(), quantity: z.number().int().min(1).max(1000) })).min(1),
-      shipping: z.record(z.string(), z.unknown()).optional() }));
+      shipping: z.record(z.string(), z.unknown()).optional(), returnUrl }));
     return c.json(await commerce.createOrder(ctx, c.get("org"), b), 201);
   });
   v1.get("/orders", async (c) => c.json(await commerce.listOrders(db, c.get("org").id)));
@@ -270,13 +272,13 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   });
   v1.get("/marketplace/:product/assets", async (c) => c.json(await market.browseAssets(db, c.req.param("product"))));
   v1.post("/marketplace/assets/:id/licence", async (c) => {
-    const b = await body(c, z.object({ use: z.string() }));
-    return c.json(await market.buyLicence(ctx, c.get("org"), c.req.param("id"), b.use));
+    const b = await body(c, z.object({ use: z.string(), returnUrl }));
+    return c.json(await market.buyLicence(ctx, c.get("org"), c.req.param("id"), b.use, b.returnUrl));
   });
 
   v1.post("/missions", async (c) => {
     const b = await body(c, z.object({ product, title: z.string().min(1), brief: z.string().min(1), permittedUse: z.string(),
-      rewardCents: z.number().int(), slots: z.number().int() }));
+      rewardCents: z.number().int(), slots: z.number().int(), returnUrl }));
     return c.json(await market.createMission(ctx, c.get("org"), b), 201);
   });
   v1.get("/marketplace/:product/missions", async (c) => c.json(await market.openMissions(db, c.req.param("product"))));
@@ -292,7 +294,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
 
   v1.get("/earnings", async (c) => c.json(await market.earningsBalance(db, c.get("org").id)));
   v1.post("/payout-account", async (c) => {
-    const b = await body(c, z.object({ method: z.enum(["bank", "token"]), walletAddress: z.string().optional(), network: z.string().optional() }));
+    const b = await body(c, z.object({ method: z.enum(["bank", "token"]), walletAddress: z.string().optional(), network: z.string().optional(), returnUrl }));
     return c.json(await market.setupPayoutAccount(ctx, c.get("org"), b));
   });
   v1.post("/payouts", async (c) => c.json(await market.requestPayout(ctx, c.get("org"))));

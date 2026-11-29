@@ -357,6 +357,42 @@ describe("app return URLs and CORS", () => {
     expect(await page.text()).toContain("Payment complete");
   });
 
+  it("orders, licences, missions and payout onboarding return to the app or to pages the API serves", async () => {
+    const buyer = await signup("Shop");
+    const seller = await signup("Maker", "individual");
+    const back = "https://hrvst.scalvs.app/buy";
+    const served = async (url: string) => {
+      const u = new URL(url.replace("{CHECKOUT_SESSION_ID}", "cs_x"));
+      expect(u.origin, url).toBe("https://infinitum.test");
+      const r = await app.request(u.pathname + u.search);
+      expect(r.status, url).toBe(200);
+    };
+
+    await call("POST", "/v1/consents", seller.apiKey, { product: "hrvst" });
+    const asset = (await call("POST", "/v1/marketplace/assets", seller.apiKey, { product: "hrvst", title: "T", permittedUses: ["retail_analytics"],
+      priceCents: 1000, contentHash: "sha256:" + "b".repeat(64) })).body;
+    const flows: [string, any][] = [
+      ["/v1/orders", { items: [{ sku: "eon_wearable", quantity: 1 }] }],
+      [`/v1/marketplace/assets/${asset.id}/licence`, { use: "retail_analytics" }],
+      ["/v1/missions", { product: "hrvst", title: "M", brief: "B", permittedUse: "retail_analytics", rewardCents: 500, slots: 1 }],
+    ];
+    for (const [path, b] of flows) {
+      expect((await call("POST", path, buyer.apiKey, b)).status, path).toBeLessThan(300);
+      await served(lastCheckout().successUrl);
+      await served(lastCheckout().cancelUrl);
+      expect((await call("POST", path, buyer.apiKey, { ...b, returnUrl: back })).status, path).toBeLessThan(300);
+      expect(lastCheckout().successUrl).toBe(`${back}?billing=success&session_id={CHECKOUT_SESSION_ID}`);
+      expect((await call("POST", path, buyer.apiKey, { ...b, returnUrl: "https://evil.example/" })).status, path).toBe(400);
+    }
+
+    const onboarding = () => [...pay.calls].reverse().find((c) => c.op === "connectOnboarding")!.args.returnUrl;
+    await call("POST", "/v1/payout-account", seller.apiKey, { method: "bank" });
+    await served(onboarding());
+    await call("POST", "/v1/payout-account", seller.apiKey, { method: "bank", returnUrl: "https://scalvs.app/earnings" });
+    expect(onboarding()).toBe("https://scalvs.app/earnings");
+    expect((await call("POST", "/v1/payout-account", seller.apiKey, { method: "bank", returnUrl: "https://evil.example/" })).status).toBe(400);
+  });
+
   it("grants CORS only to allow-listed origins and never on admin routes", async () => {
     const pre = (path: string, origin: string) => app.request(path, { method: "OPTIONS",
       headers: { origin, "access-control-request-method": "POST" } });

@@ -183,6 +183,10 @@ export function checkoutUrls(ctx: Ctx, returnUrl?: string) {
 export const portalReturnUrl = (ctx: Ctx, returnUrl?: string) =>
   checkReturnUrl(ctx, returnUrl)?.toString() ?? `${ctx.config.publicUrl}/billing`;
 
+/** Where Stripe Connect onboarding returns (and restarts from, if its link expires). */
+export const payoutReturnUrl = (ctx: Ctx, returnUrl?: string) =>
+  checkReturnUrl(ctx, returnUrl)?.toString() ?? `${ctx.config.publicUrl}/billing/payouts`;
+
 export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: string, quantity = 1, returnUrl?: string) {
   const plan = getPlan(planId) ?? fail(404, "plan_not_found", `Unknown plan ${planId}`);
   const urls = checkoutUrls(ctx, returnUrl);
