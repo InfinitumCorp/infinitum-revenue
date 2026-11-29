@@ -19,8 +19,9 @@ function fakeStripe(overrides: Record<string, (r: Req) => unknown> = {}) {
     "POST /v1/checkout/sessions": () => ({ id: "cs_test_1", object: "checkout.session", url: "https://checkout.stripe.test/cs_test_1" }),
     "POST /v1/invoices": () => ({ id: "in_1", object: "invoice" }),
     "POST /v1/invoiceitems": () => ({ id: "ii_1", object: "invoiceitem" }),
-    "POST /v1/invoices/in_1/finalize": () => ({ id: "in_1", object: "invoice", hosted_invoice_url: "https://invoice.stripe.test/in_1" }),
-    "POST /v1/invoices/in_1/send": () => ({ id: "in_1", object: "invoice" }),
+    "GET /v1/invoices/in_1": () => ({ id: "in_1", object: "invoice", status: "draft", lines: { data: [] } }),
+    "POST /v1/invoices/in_1/finalize": () => ({ id: "in_1", object: "invoice", status: "open", hosted_invoice_url: "https://invoice.stripe.test/in_1" }),
+    "POST /v1/invoices/in_1/send": () => ({ id: "in_1", object: "invoice", status: "open", hosted_invoice_url: "https://invoice.stripe.test/in_1" }),
     "POST /v1/billing/meter_events": () => ({ object: "billing.meter_event" }),
     "POST /v1/billing_portal/sessions": () => ({ id: "bps_1", url: "https://billing.stripe.test/p/1" }),
     "POST /v1/accounts": () => ({ id: "acct_1", object: "account" }),
@@ -37,7 +38,9 @@ function fakeStripe(overrides: Record<string, (r: Req) => unknown> = {}) {
     reqs.push(req);
     const route = routes[`${method} ${url.pathname}`];
     if (!route) return new Response(JSON.stringify({ error: { message: `no route ${method} ${url.pathname}` } }), { status: 404 });
-    return new Response(JSON.stringify(route(req)), { status: 200, headers: { "content-type": "application/json", "request-id": "req_1" } });
+    const out = route(req);
+    if (out instanceof Response) return out;
+    return new Response(JSON.stringify(out), { status: 200, headers: { "content-type": "application/json", "request-id": "req_1" } });
   }) as typeof fetch;
   const stripe = new Stripe("sk_test_fake", { httpClient: Stripe.createFetchHttpClient(fetchFn), maxNetworkRetries: 0 });
   return { pay: new StripePayments(stripe, WHSEC), stripe, reqs, last: (path: string) => [...reqs].reverse().find((r) => r.path === path)! };
@@ -109,12 +112,36 @@ describe("Stripe adapter: outbound calls", () => {
     const inv = await pay.sendInvoice({ customerId: "cus_1", description: "Milestone 1", amountCents: 50000, dueDays: 30, metadata: { milestone_id: "ms_1" },
       idempotencyKey: "milestone_ms_1" });
     expect(inv).toEqual({ id: "in_1", url: "https://invoice.stripe.test/in_1" });
-    expect(reqs.map((r) => r.path).filter((p) => p.includes("invoice"))).toEqual(["/v1/invoices", "/v1/invoiceitems", "/v1/invoices/in_1/finalize", "/v1/invoices/in_1/send"]);
+    expect(reqs.filter((r) => r.path.includes("invoice")).map((r) => `${r.method} ${r.path}`))
+      .toEqual(["POST /v1/invoices", "GET /v1/invoices/in_1", "POST /v1/invoiceitems", "POST /v1/invoices/in_1/finalize", "POST /v1/invoices/in_1/send"]);
     expect(last("/v1/invoices").params.get("metadata[milestone_id]")).toBe("ms_1");
     expect(last("/v1/invoiceitems").params.get("amount")).toBe("50000");
-    // Every step carries its own idempotency key, so a repeated call can't send a second invoice.
-    expect(reqs.filter((r) => r.path.includes("invoice")).map((r) => r.headers.get("idempotency-key")))
-      .toEqual(["milestone_ms_1_create", "milestone_ms_1_item", "milestone_ms_1_finalize", "milestone_ms_1_send"]);
+    // Creating the invoice and its line is keyed, so a repeat can't make a second invoice or a second line.
+    const key = (p: string, m = "POST") => reqs.find((r) => r.path === p && r.method === m)!.headers.get("idempotency-key");
+    expect(key("/v1/invoices")).toBe("milestone_ms_1_create");
+    expect(key("/v1/invoiceitems")).toBe("milestone_ms_1_item");
+  });
+
+  it("resumes an invoice from its live state, so a retry after a failed finalise goes through", async () => {
+    let finalizeFails = true, status = "draft", lines: unknown[] = [];
+    const { pay, reqs } = fakeStripe({
+      "GET /v1/invoices/in_1": () => ({ id: "in_1", object: "invoice", status, lines: { data: lines } }),
+      "POST /v1/invoiceitems": () => { lines = [{ id: "il_1" }]; return { id: "ii_1", object: "invoiceitem" }; },
+      "POST /v1/invoices/in_1/finalize": () => finalizeFails
+        ? new Response(JSON.stringify({ error: { type: "invalid_request_error", message: "Customer has no email" } }), { status: 400 })
+        : (status = "open", { id: "in_1", object: "invoice", status: "open", hosted_invoice_url: "https://invoice.stripe.test/in_1" }),
+    });
+    const args = { customerId: "cus_1", description: "Balance", amountCents: 900, dueDays: 14, metadata: {}, idempotencyKey: "order_balance_o1" };
+    await expect(pay.sendInvoice(args)).rejects.toThrow(/no email/);
+    finalizeFails = false;
+    expect(await pay.sendInvoice(args)).toEqual({ id: "in_1", url: "https://invoice.stripe.test/in_1" });
+    expect(reqs.filter((r) => r.path === "/v1/invoiceitems")).toHaveLength(1); // the line wasn't added twice
+    // Not our fixed key (the SDK adds its own one-off key to every POST, which can't replay old failures).
+    expect(reqs.find((r) => r.path.endsWith("/finalize"))!.headers.get("idempotency-key") ?? "").not.toContain("order_balance");
+    // Already open: a third call only re-sends.
+    const before = reqs.length;
+    await pay.sendInvoice(args);
+    expect(reqs.slice(before).map((r) => r.path)).toEqual(["/v1/invoices", "/v1/invoices/in_1", "/v1/invoices/in_1/send"]);
   });
 
   it("reports meter events by customer id, and opens portal and Connect onboarding", async () => {
@@ -172,6 +199,9 @@ describe("Stripe adapter: webhooks", () => {
     expect(await pay.parseWebhook(unpaid.payload, unpaid.header)).toMatchObject({ kind: "ignored" });
     const later = await signed(stripe, "checkout.session.async_payment_succeeded", session, "evt_9");
     expect(await pay.parseWebhook(later.payload, later.header)).toMatchObject({ kind: "checkout.completed", eventId: "evt_9", ref: "credits_25" });
+    const failed = await signed(stripe, "checkout.session.async_payment_failed", { ...session, payment_status: "unpaid" }, "evt_10");
+    expect(await pay.parseWebhook(failed.payload, failed.header)).toEqual({ kind: "checkout.failed", eventId: "evt_10", sessionId: "cs_1",
+      purpose: "credits", ref: "credits_25", orgId: "org_1" });
     for (const o of [{ ...session, mode: "subscription" }, { ...session, payment_status: "unpaid" }]) {
       const e = await signed(stripe, "checkout.session.completed", o);
       expect(await pay.parseWebhook(e.payload, e.header)).toEqual({ kind: "ignored", eventId: "evt_1", type: "checkout.session.completed" });

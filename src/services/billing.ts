@@ -196,8 +196,10 @@ export function checkReturnUrl(ctx: Ctx, raw: string | undefined): URL | null {
 const withParam = (u: URL, key: string, value: string) => { const x = new URL(u); x.searchParams.set(key, value); return x.toString(); };
 
 /** Success / cancel URLs for Checkout. Stripe substitutes {CHECKOUT_SESSION_ID}, so it is appended unencoded. */
-export function checkoutUrls(ctx: Ctx, returnUrl?: string) {
-  const app = checkReturnUrl(ctx, returnUrl);
+export function checkoutUrls(ctx: Ctx, returnUrl?: string, ref?: Record<string, string>) {
+  let app = checkReturnUrl(ctx, returnUrl);
+  // Tell the app which record the payment was for (order, licence, mission).
+  if (app && ref) for (const [k, v] of Object.entries(ref)) app = new URL(withParam(app, k, v));
   if (!app) return {
     successUrl: `${ctx.config.publicUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
     cancelUrl: `${ctx.config.publicUrl}/billing/cancelled`,
@@ -297,6 +299,8 @@ export async function recordUsage(ctx: Ctx, org: Org, a: { meter: string; quanti
         billedAs = "overage";
       } else {
         const charge = Math.ceil(cost);
+        // Same lock as operator adjustments, so a draw and an adjustment can't both pass on one balance.
+        await db.query("select pg_advisory_xact_lock(hashtext($1))", [`credits:${org.id}`]);
         const balance = await creditBalance(db, org.id);
         if (balance < charge)
           fail(402, "quota_exceeded", `${meter.unit} allowance used (${included}). Upgrade the plan or add credits.`);
@@ -407,7 +411,14 @@ export const publicPlans = () => PLANS.map(({ id, product, name, channel, priceC
  * The org's usage events, newest first. Pass the last `id` of a page as `before` for the next page.
  * `meter` narrows to one meter.
  */
+async function assertCursor(db: Db, table: "usage_events" | "credit_ledger", orgId: string, before?: string) {
+  if (before === undefined) return;
+  const [row] = before ? await db.query(`select 1 from ${table} where id=$1 and org_id=$2`, [before, orgId]) : [];
+  if (!row) fail(400, "bad_cursor", "before must be the nextBefore of a previous page");
+}
+
 export async function usageHistory(db: Db, orgId: string, a: { meter?: string; limit: number; before?: string }) {
+  await assertCursor(db, "usage_events", orgId, a.before);
   const rows = await db.query(
     `select id, meter, quantity::float8 as quantity, billed_as, cost_cents::float8 as cost_cents, idempotency_key, occurred_at, reported_at
      from usage_events u
@@ -421,6 +432,7 @@ export async function usageHistory(db: Db, orgId: string, a: { meter?: string; l
 
 /** Credit balance and ledger entries (top-ups, usage draws, refund claw-backs), newest first. */
 export async function creditHistory(db: Db, orgId: string, a: { limit: number; before?: string }) {
+  await assertCursor(db, "credit_ledger", orgId, a.before);
   const rows = await db.query(
     `select id, delta_cents::float8 as delta_cents, reason, ref, created_at from credit_ledger
      where org_id=$1
@@ -442,6 +454,8 @@ export async function adjustCredits(db: Db, orgId: string, a: { deltaCents: numb
   if (a.reason === "promo" && a.deltaCents < 0) fail(400, "bad_amount", "Promotional credit must be positive; use an adjustment to remove credit");
   await getOrg(db, orgId);
   return db.tx(async (tx) => {
+    // Refs are unique across orgs, so lock the ref too: two orgs reusing one ref get a 409, not a 500.
+    await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`credit_ref:${a.reason}:${a.ref}`]);
     await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`credits:${orgId}`]);
     const [dupe] = await tx.query("select id, org_id, delta_cents from credit_ledger where reason=$1 and ref=$2", [a.reason, a.ref]);
     if (dupe) {

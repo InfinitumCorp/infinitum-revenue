@@ -1,5 +1,5 @@
 /** Single entry point for payment-provider events. Every event is processed at most once. */
-import type { Ctx } from "../context.js";
+import { audit, type Ctx } from "../context.js";
 import type { PaymentEvent } from "../payments.js";
 import { applyCreditTopup, upsertSubscription } from "./billing.js";
 import { markOrderBalancePaid, markOrderCheckoutPaid } from "./commerce.js";
@@ -22,6 +22,12 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
         else if (e.purpose === "order") await markOrderCheckoutPaid(db, e.ref);
         else if (e.purpose === "licence") await activateLicence(db, e.ref);
         else if (e.purpose === "mission") await fundMission(db, e.ref);
+        break;
+      case "checkout.failed":
+        // Nothing was delivered or credited yet: close what was waiting on the payment.
+        if (e.purpose === "order") await db.query("update orders set status='cancelled' where id=$1 and status='pending_payment'", [e.ref]);
+        else if (e.purpose === "mission") await db.query("update missions set status='cancelled' where id=$1 and status='pending_funding'", [e.ref]);
+        await audit(db, e.orgId ?? null, "payments", "checkout.payment_failed", { purpose: e.purpose, ref: e.ref, sessionId: e.sessionId });
         break;
       case "invoice.paid": {
         if (e.metadata.milestone_id) await markMilestonePaid(db, e.metadata.milestone_id);

@@ -46,16 +46,16 @@ export async function createEngagement(ctx: Ctx, a: {
 }
 
 /**
- * Milestone ids carry their position ("ms_001_…") so milestones list in the order they were agreed,
+ * Milestone ids carry their position ("msp_001_…", a prefix older random "ms_" ids can't produce) so milestones list in the order they were agreed,
  * with no schema change. Older milestones (random ids) list after them, by title as before.
  */
-const milestoneId = (i: number) => newId(`ms_${String(i + 1).padStart(3, "0")}`);
+const milestoneId = (i: number) => newId(`msp_${String(i + 1).padStart(3, "0")}`);
 
 export async function getEngagement(db: Db, id: string) {
   const [e] = await db.query("select * from engagements where id=$1", [id]);
   if (!e) fail(404, "engagement_not_found", "Engagement not found");
   e.milestones = await db.query(`select * from milestones where engagement_id=$1
-    order by (id ~ '^ms_[0-9]{3}_') desc, case when id ~ '^ms_[0-9]{3}_' then id end, title`, [id]);
+    order by (id ~ '^msp_[0-9]{3}_') desc, case when id ~ '^msp_[0-9]{3}_' then id end, title`, [id]);
   return e;
 }
 

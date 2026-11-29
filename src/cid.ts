@@ -42,9 +42,13 @@ export function createCidVerifier(opts: {
   const minRefresh = opts.minRefreshMs ?? 30_000;
   const now = opts.now ?? Date.now;
   let cache: { at: number; keys: Jwk[] } | null = null;
+  let lastForced = -Infinity;
 
   const keys = async (force = false): Promise<Jwk[]> => {
-    if (cache && now() - cache.at < (force ? minRefresh : ttl)) return cache.keys;
+    if (cache && !force && now() - cache.at < ttl) return cache.keys;
+    // Forced refetches (unknown kid) are rationed on their own clock, so a routine TTL refresh just
+    // before a rotation doesn't hide the new key.
+    if (cache && force) { if (now() - lastForced < minRefresh) return cache.keys; lastForced = now(); }
     const res = await doFetch(`${issuer}/protocol/openid-connect/certs`);
     if (!res.ok) throw new Error(`Cumulus ID JWKS fetch failed: ${res.status}`);
     const body = (await res.json()) as { keys?: Jwk[] };

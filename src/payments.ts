@@ -11,6 +11,8 @@ export type PaymentEvent =
   | { kind: "subscription.updated"; eventId: string; providerSubscriptionId: string; orgId: string; planId: string;
       status: string; quantity: number; periodStart: Date | null; periodEnd: Date | null; cancelAtPeriodEnd: boolean }
   | { kind: "checkout.completed"; eventId: string; sessionId: string; paymentIntentId?: string; purpose: string; ref: string; orgId: string; amountCents: number }
+  /** A delayed payment method (ACH, SEPA) failed after Checkout completed unpaid. */
+  | { kind: "checkout.failed"; eventId: string; sessionId: string; purpose: string; ref: string; orgId: string }
   | { kind: "invoice.paid"; eventId: string; invoiceId: string; customerId: string; amountCents: number; metadata: Record<string, string> }
   | { kind: "invoice.failed"; eventId: string; invoiceId: string; customerId: string; providerSubscriptionId?: string }
   /** amountCents is the CUMULATIVE amount refunded on the payment so far. */
@@ -117,18 +119,23 @@ export class StripePayments implements PaymentProvider {
   }
 
   async sendInvoice(a: Parameters<PaymentProvider["sendInvoice"]>[0]) {
+    // Creating the invoice and its line is keyed, so a repeat can't make a second invoice or double
+    // the amount. Finalising and sending are not keyed (Stripe would replay a cached failure for 24h);
+    // they resume from the invoice's live state instead, so a retry after a failed step goes through.
     const k = a.idempotencyKey;
-    const inv = await this.stripe.invoices.create({
+    const created = await this.stripe.invoices.create({
       customer: a.customerId, collection_method: "send_invoice", days_until_due: a.dueDays,
       metadata: a.metadata, auto_advance: true,
     }, { idempotencyKey: `${k}_create` });
-    await this.stripe.invoiceItems.create({ customer: a.customerId, invoice: inv.id, amount: a.amountCents, currency: "usd", description: a.description },
-      { idempotencyKey: `${k}_item` });
-    // A replayed call can find the invoice already finalised or sent; those steps are then skipped.
-    const sent = inv.status === "draft" || !inv.status
-      ? await this.stripe.invoices.finalizeInvoice(inv.id!, {}, { idempotencyKey: `${k}_finalize` }) : inv;
-    await this.stripe.invoices.sendInvoice(sent.id!, {}, { idempotencyKey: `${k}_send` });
-    return { id: sent.id!, url: sent.hosted_invoice_url ?? "" };
+    let inv = await this.stripe.invoices.retrieve(created.id!); // a replayed create returns the original draft
+    if (inv.status === "draft") {
+      if (!inv.lines?.data?.length)
+        await this.stripe.invoiceItems.create({ customer: a.customerId, invoice: inv.id, amount: a.amountCents, currency: "usd", description: a.description },
+          { idempotencyKey: `${k}_item` });
+      inv = await this.stripe.invoices.finalizeInvoice(inv.id!);
+    }
+    if (inv.status === "open") inv = await this.stripe.invoices.sendInvoice(inv.id!);
+    return { id: inv.id!, url: inv.hosted_invoice_url ?? "" };
   }
 
   async reportUsage(a: Parameters<PaymentProvider["reportUsage"]>[0]) {
@@ -196,6 +203,9 @@ export class StripePayments implements PaymentProvider {
         if (o.mode !== "payment" || o.payment_status !== "paid") return { kind: "ignored", eventId: e.id, type: e.type };
         return { kind: "checkout.completed", eventId: e.id, sessionId: o.id, paymentIntentId: o.payment_intent ?? undefined, purpose: o.metadata?.purpose,
           ref: o.metadata?.ref, orgId: o.metadata?.org_id, amountCents: o.amount_total ?? 0 };
+      case "checkout.session.async_payment_failed":
+        if (o.mode !== "payment") return { kind: "ignored", eventId: e.id, type: e.type };
+        return { kind: "checkout.failed", eventId: e.id, sessionId: o.id, purpose: o.metadata?.purpose, ref: o.metadata?.ref, orgId: o.metadata?.org_id };
       case "invoice.paid":
         return { kind: "invoice.paid", eventId: e.id, invoiceId: o.id, customerId: o.customer,
           amountCents: o.amount_paid ?? 0, metadata: o.metadata ?? {} };

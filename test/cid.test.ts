@@ -51,16 +51,16 @@ describe("Cumulus ID token verification", () => {
 
     expect(await verify(await oldKey.sign(claims(t())))).not.toBeNull();
     expect(fetches).toBe(1);
-    // A flood of made-up key ids costs no JWKS requests inside the window.
+    // A flood of made-up key ids costs one JWKS request per window, not one each.
     for (let i = 0; i < 20; i++) expect(await verify(await oldKey.sign(claims(t()), `bogus-${i}`))).toBeNull();
-    expect(fetches).toBe(1);
+    expect(fetches).toBe(2);
 
     // The issuer rotates to a new key (same kid label "k1" is reused by keyPair, so give it its own).
     const rotated = { ...newKey.jwk, kid: "k2" };
     served = [rotated];
     clock += 31_000;
     expect(await verify(await newKey.sign(claims(t()), "k2"))).not.toBeNull();
-    expect(fetches).toBe(2);
+    expect(fetches).toBe(3);
   });
 });
 
@@ -104,5 +104,23 @@ describe("customer API with a Cumulus ID token", () => {
 
   it("rejects a bad token", async () => {
     expect((await call("GET", "/v1/me/entitlements", "h.bad.s")).status).toBe(401);
+  });
+});
+
+describe("Cumulus ID key rotation right after a routine refresh", () => {
+  it("still sees the new key: forced refetches are rationed on their own clock", async () => {
+    const a = await keyPair(), b = await keyPair();
+    let clock = 2_000_000_000_000, fetches = 0, served: unknown[] = [a.jwk];
+    const verify = createCidVerifier({ issuer: ISSUER, now: () => clock, ttlMs: 60_000, minRefreshMs: 30_000,
+      fetch: (async () => { fetches++; return new Response(JSON.stringify({ keys: served })); }) as typeof fetch });
+    const claims = () => ({ iss: ISSUER, sub: "u", exp: Math.floor(clock / 1000) + 300 });
+    expect(await verify(await a.sign(claims()))).not.toBeNull();
+    clock += 61_000; // TTL refresh happens on the next call
+    expect(await verify(await a.sign(claims()))).not.toBeNull();
+    expect(fetches).toBe(2);
+    served = [{ ...b.jwk, kid: "k2" }];
+    clock += 1_000; // rotation one second after the routine refresh
+    expect(await verify(await b.sign(claims(), "k2"))).not.toBeNull();
+    expect(fetches).toBe(3);
   });
 });

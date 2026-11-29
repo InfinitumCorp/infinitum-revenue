@@ -92,19 +92,48 @@ describe("app return URLs for orders, licences and missions", () => {
     const buyer = await signup("Retailer");
     const seller = await signup("Seller", "individual");
 
-    await call("POST", "/v1/orders", buyer.apiKey, { items: [{ sku: "throne_book_14", quantity: 1 }], returnUrl: "https://infinitumcorporation.ai/shop" });
-    expect(lastCheckout().successUrl).toBe("https://infinitumcorporation.ai/shop?billing=success&session_id={CHECKOUT_SESSION_ID}");
+    const viaApp = await call("POST", "/v1/orders", buyer.apiKey, { items: [{ sku: "throne_book_14", quantity: 1 }], returnUrl: "https://infinitumcorporation.ai/shop" });
+    expect(lastCheckout().successUrl).toBe(`https://infinitumcorporation.ai/shop?order=${viaApp.body.orderId}&billing=success&session_id={CHECKOUT_SESSION_ID}`);
     const o = await call("POST", "/v1/orders", buyer.apiKey, { items: [{ sku: "throne_book_14", quantity: 1 }] });
     expect(lastCheckout().successUrl).toBe(`https://infinitum.test/orders/${o.body.orderId}?paid=1`);
 
     const asset = await listedAsset(seller, "d", ["retail_analytics"]);
     await call("POST", `/v1/marketplace/assets/${asset}/licence`, buyer.apiKey, { use: "retail_analytics", returnUrl: "https://hrvst.app/buy" });
-    expect(lastCheckout().cancelUrl).toBe("https://hrvst.app/buy?billing=cancelled");
+    expect(lastCheckout().cancelUrl).toMatch(/^https:\/\/hrvst\.app\/buy\?licence=lic_[\w-]+&billing=cancelled$/);
 
     await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "T", brief: "B", permittedUse: "x", rewardCents: 100, slots: 1, returnUrl: "https://hrvst.app/missions" });
-    expect(lastCheckout().successUrl).toContain("https://hrvst.app/missions?billing=success");
+    expect(lastCheckout().successUrl).toMatch(/^https:\/\/hrvst\.app\/missions\?mission=msn_[\w-]+&billing=success/);
 
     const bad = await call("POST", "/v1/orders", buyer.apiKey, { items: [{ sku: "throne_book_14", quantity: 1 }], returnUrl: "https://evil.test/" });
     expect(bad.body.error.code).toBe("return_url_not_allowed");
+  });
+});
+
+describe("delayed payments that fail", () => {
+  it("cancels the order or mission that was waiting on the money", async () => {
+    const buyer = await signup("Retailer");
+    const o = (await call("POST", "/v1/orders", buyer.apiKey, { items: [{ sku: "throne_book_14", quantity: 1 }] })).body;
+    const m = (await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "T", brief: "B", permittedUse: "x", rewardCents: 100, slots: 1 })).body;
+    await webhook({ kind: "checkout.failed", sessionId: "cs_o", purpose: "order", ref: o.orderId, orgId: buyer.orgId });
+    await webhook({ kind: "checkout.failed", sessionId: "cs_m", purpose: "mission", ref: m.missionId, orgId: buyer.orgId });
+    expect((await call("GET", "/v1/orders", buyer.apiKey)).body[0].status).toBe("cancelled");
+    expect((await call("GET", "/v1/missions/mine", buyer.apiKey)).body[0].status).toBe("cancelled");
+    const audit = await db.query("select count(*)::int as n from audit_log where action='checkout.payment_failed'");
+    expect(audit[0].n).toBe(2);
+  });
+});
+
+describe("order balance", () => {
+  it("is invoiced once", async () => {
+    const buyer = await signup("Lab");
+    const deposit = (await call("GET", "/v1/catalog")).body.hardware.find((h: any) => h.depositRatio < 1 && h.channel === "self_serve");
+    const o = (await call("POST", "/v1/orders", buyer.apiKey, { items: [{ sku: deposit.id, quantity: 1 }] })).body;
+    await webhook({ kind: "checkout.completed", sessionId: "cs", paymentIntentId: "pi_o", purpose: "order", ref: o.orderId, orgId: buyer.orgId, amountCents: o.dueNowCents });
+    const ADMIN = "a".repeat(40);
+    expect((await call("POST", `/v1/admin/orders/${o.orderId}/invoice-balance`, ADMIN)).status).toBe(200);
+    const again = await call("POST", `/v1/admin/orders/${o.orderId}/invoice-balance`, ADMIN);
+    expect(again.status).toBe(409);
+    expect(again.body.error.code).toBe("already_invoiced");
+    expect(pay.calls.filter((c) => c.op === "sendInvoice")).toHaveLength(1);
   });
 });

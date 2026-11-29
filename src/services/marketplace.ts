@@ -74,7 +74,7 @@ export function splitRevenue(product: string, grossCents: number) {
 }
 
 export async function buyLicence(ctx: Ctx, buyer: Org, assetId: string, permittedUse: string, returnUrl?: string) {
-  const appUrls = returnUrl ? checkoutUrls(ctx, returnUrl) : null;
+  if (returnUrl) checkoutUrls(ctx, returnUrl); // reject a bad returnUrl before any other work
   if (buyer.kind === "individual") fail(403, "buyer_not_eligible", "Only verified business or government accounts can license data");
   const [asset] = await ctx.db.query(`select a.* from data_assets a where a.id=$1 and ${LIVE_ASSET}`, [assetId]);
   if (!asset) fail(404, "asset_unavailable", "Asset is not available");
@@ -83,6 +83,7 @@ export async function buyLicence(ctx: Ctx, buyer: Org, assetId: string, permitte
   const gross = Number(asset.price_cents);
   const split = splitRevenue(asset.product, gross);
   const id = newId("lic");
+  const appUrls = returnUrl ? checkoutUrls(ctx, returnUrl, { licence: id }) : null;
   const session = await ctx.pay.paymentCheckout({
     customerId: await ensureCustomerId(ctx, buyer), orgId: buyer.id, purpose: "licence", ref: id,
     items: [{ name: `Data licence (${permittedUse}): ${asset.title}`, amountCents: gross, quantity: 1 }],
@@ -106,7 +107,7 @@ export async function activateLicence(db: Db, licenceId: string) {
 export async function createMission(ctx: Ctx, buyer: Org, a: {
   product: string; title: string; brief: string; permittedUse: string; rewardCents: number; slots: number; returnUrl?: string;
 }) {
-  const appUrls = a.returnUrl ? checkoutUrls(ctx, a.returnUrl) : null;
+  if (a.returnUrl) checkoutUrls(ctx, a.returnUrl); // reject a bad returnUrl before any other work
   if (buyer.kind === "individual") fail(403, "buyer_not_eligible", "Only verified business or government accounts can post missions");
   const terms = getMarketplace(a.product);
   if (!terms || terms.missionFeeBps === 0) fail(400, "no_missions", `${a.product} does not support missions`);
@@ -115,6 +116,7 @@ export async function createMission(ctx: Ctx, buyer: Org, a: {
   const budget = a.rewardCents * a.slots;
   const fee = Math.ceil((budget * terms!.missionFeeBps) / 10000);
   const id = newId("msn");
+  const appUrls = a.returnUrl ? checkoutUrls(ctx, a.returnUrl, { mission: id }) : null;
   const session = await ctx.pay.paymentCheckout({
     customerId: await ensureCustomerId(ctx, buyer), orgId: buyer.id, purpose: "mission", ref: id,
     items: [{ name: `Mission budget: ${a.title} (${a.slots} × $${(a.rewardCents / 100).toFixed(2)})`, amountCents: budget, quantity: 1 },

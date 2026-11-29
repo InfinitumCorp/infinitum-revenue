@@ -18,7 +18,7 @@ export async function createOrder(ctx: Ctx, org: Org, a: { items: { sku: string;
     return { sku: s.id, name: s.name, quantity, unitCents: s.priceCents, depositRatio: s.depositRatio };
   });
   const id = newId("ord");
-  const urls = a.returnUrl ? checkoutUrls(ctx, a.returnUrl)
+  const urls = a.returnUrl ? checkoutUrls(ctx, a.returnUrl, { order: id })
     : { successUrl: `${ctx.config.publicUrl}/orders/${id}?paid=1`, cancelUrl: `${ctx.config.publicUrl}/orders/${id}?cancelled=1` };
   const isDeposit = dueNow < total;
   const session = await ctx.pay.paymentCheckout({
@@ -45,6 +45,9 @@ export async function invoiceOrderBalance(ctx: Ctx, orderId: string) {
   const [o] = await ctx.db.query("select * from orders where id=$1", [orderId]);
   if (!o) fail(404, "order_not_found", "Order not found");
   if (o.status !== "deposit_paid") fail(409, "bad_state", `Order is ${o.status}; only deposit_paid orders have a balance to invoice`);
+  // Invoicing is recorded in the audit log; once sent, a second call must not bill the balance again.
+  const [sent] = await ctx.db.query("select detail->>'invoiceId' as invoice_id from audit_log where action='order.balance_invoiced' and detail->>'orderId'=$1 limit 1", [orderId]);
+  if (sent) fail(409, "already_invoiced", `The balance was already invoiced (${sent.invoice_id})`);
   const [org] = await ctx.db.query<Org>("select * from orgs where id=$1", [o.org_id]);
   const inv = await ctx.pay.sendInvoice({
     customerId: await ensureCustomerId(ctx, org), description: `Balance for order ${o.id}`,

@@ -110,8 +110,10 @@ describe("usage and credit history", () => {
 
     expect((await call("GET", "/v1/usage?meter=cndctr_execution_credit", apiKey)).body.events).toEqual([]);
     expect((await call("GET", "/v1/usage?limit=0", apiKey)).status).toBe(400);
-    // Another org's cursor can't be used to read across orgs.
-    expect((await call("GET", `/v1/usage?before=${p1.nextBefore}`, other.apiKey)).body.events).toEqual([]);
+    // A cursor from another org, a typo or an empty one is an error, not an empty last page.
+    for (const [key, before] of [[other.apiKey, p1.nextBefore], [apiKey, "use_typo"], [apiKey, ""]])
+      expect((await call("GET", `/v1/usage?before=${before}`, key)).body.error.code).toBe("bad_cursor");
+    expect((await call("GET", "/v1/credits?before=cred_nope", apiKey)).status).toBe(400);
   });
 
   it("shows the credit balance with top-ups and usage draws", async () => {
