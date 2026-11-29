@@ -196,3 +196,19 @@ describe("free trials", () => {
     expect([...pay.calls].reverse().find((c) => c.op === "subscriptionCheckout")!.args.trialDays).toBe(14);
   });
 });
+
+describe("usage flush", () => {
+  it("retries recent unreported overage, and reports events too old for Stripe instead of retrying them", async () => {
+    const { orgId } = await signup("Ada");
+    await db.query("update orgs set provider_customer_id='cus_ada' where id=$1", [orgId]);
+    const ins = (id: string, age: string) => db.query(`insert into usage_events (id, org_id, meter, quantity, billed_as, cost_cents, idempotency_key, occurred_at)
+      values ($1,$2,'scalvs_agent_task',10,'overage',50,$1, now() - $3::interval)`, [id, orgId, age]);
+    await ins("use_recent", "1 day");
+    await ins("use_old", "40 days");
+    const r = await call("POST", "/v1/admin/usage/flush", ADMIN);
+    expect(r.body).toEqual({ pending: 1, sent: 1, stale: 1, staleCents: 50 });
+    const reported = (ctx.pay as FakePayments).calls.filter((c) => c.op === "reportUsage").map((c) => c.args.identifier);
+    expect(reported).toEqual(["use_recent"]);
+    expect((await call("POST", "/v1/admin/usage/flush", ADMIN)).body).toEqual({ pending: 0, sent: 0, stale: 1, staleCents: 50 });
+  });
+});

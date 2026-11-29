@@ -334,9 +334,17 @@ async function reportOverage(ctx: Ctx, org: Org, event: any, qty: number) {
 }
 
 /** Retries overage events that failed to reach the payment provider. Run on a schedule. */
+/** Stripe accepts meter events up to 35 days old; keep a day's margin. */
+export const METER_EVENT_MAX_AGE_DAYS = 34;
+
 export async function flushUnreportedUsage(ctx: Ctx) {
+  // Events too old for Stripe can never be sent; skipping them keeps them from crowding out ones that can.
+  // They are counted as `stale` so an operator can invoice them by hand.
   const rows = await ctx.db.query(`select u.*, o.provider_customer_id from usage_events u join orgs o on o.id=u.org_id
-    where u.billed_as='overage' and u.reported_at is null order by occurred_at limit 500`);
+    where u.billed_as='overage' and u.reported_at is null and u.occurred_at > now() - make_interval(days => $1)
+    order by occurred_at limit 500`, [METER_EVENT_MAX_AGE_DAYS]);
+  const [stale] = await ctx.db.query<{ n: number; cents: number }>(`select count(*)::int as n, coalesce(sum(cost_cents),0)::float8 as cents from usage_events
+    where billed_as='overage' and reported_at is null and occurred_at <= now() - make_interval(days => $1)`, [METER_EVENT_MAX_AGE_DAYS]);
   let sent = 0;
   for (const r of rows) {
     const unit = getMeter(r.meter)!.unitPriceCents;
@@ -347,7 +355,8 @@ export async function flushUnreportedUsage(ctx: Ctx) {
       sent++;
     } catch (err) { console.error("flush failed", r.id, err); }
   }
-  return { pending: rows.length, sent };
+  if (stale.n > 0) console.warn(`usage flush: ${stale.n} overage events are too old for Stripe (${stale.cents} cents); invoice them manually`);
+  return { pending: rows.length, sent, ...(stale.n > 0 ? { stale: stale.n, staleCents: stale.cents } : {}) };
 }
 
 /** Usage per meter, each over its own period, in one query. */

@@ -134,6 +134,7 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 - Refunds and lost disputes are reversed automatically (credits clawed back, contributor share reversed, licence/order/mission closed on a full refund). Money already paid out to a contributor is not pulled back from their bank; it becomes a negative balance recovered from future earnings.
 - Cancelling a mission refunds the unspent budget automatically; if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
 - Token settlement (on-chain payouts via FIRM Wallet) is not implemented; token payouts stay `pending`.
+- Overage that couldn't reach Stripe within 34 days is no longer retried (Stripe rejects meter events older than 35 days). The usage flush reports it as `stale` / `staleCents`; invoice it manually.
 - No end-user UI; this is the API the site and products call.
 - Not yet run against live Stripe. The Stripe adapter is tested against a fake Stripe HTTP API (request shapes, idempotency keys, real webhook signatures and event mapping), not against Stripe itself.
 - Member API keys can't manage keys, but otherwise have the same access as admin keys.
