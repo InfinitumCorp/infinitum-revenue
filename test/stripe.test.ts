@@ -204,19 +204,34 @@ describe("StripePayments outbound calls", () => {
     expect(await down.transfer({ destination: "acct_1", amountCents: 100, idempotencyKey: "k" }).catch((e) => e)).toBeInstanceOf(AmbiguousPaymentError);
   });
 
-  it("creates, finalizes and sends an invoice", async () => {
+  it("creates, finalizes and sends an invoice, each step keyed", async () => {
     const { pay, reqs } = fakeStripe({
-      "POST /v1/invoices": () => ({ id: "in_1" }),
+      "POST /v1/invoices": () => ({ id: "in_1", status: "draft" }),
+      "GET /v1/invoices/in_1": () => ({ id: "in_1", status: "draft" }),
       "POST /v1/invoiceitems": () => ({ id: "ii_1" }),
-      "POST /v1/invoices/in_1/finalize": () => ({ id: "in_1", hosted_invoice_url: "https://invoice.stripe.test/in_1" }),
-      "POST /v1/invoices/in_1/send": () => ({ id: "in_1" }),
+      "POST /v1/invoices/in_1/finalize": () => ({ id: "in_1", status: "open", hosted_invoice_url: "https://invoice.stripe.test/in_1" }),
+      "POST /v1/invoices/in_1/send": () => ({ id: "in_1", status: "open" }),
     });
-    const out = await pay.sendInvoice({ customerId: "cus_1", description: "Milestone 1", amountCents: 500000, dueDays: 30, metadata: { milestone_id: "ms_1" } });
+    const out = await pay.sendInvoice({ customerId: "cus_1", description: "Milestone 1", amountCents: 500000, dueDays: 30,
+      metadata: { milestone_id: "ms_1" }, idempotencyKey: "milestone_ms_1" });
     expect(out).toEqual({ id: "in_1", url: "https://invoice.stripe.test/in_1" });
-    expect(reqs.map((r) => r.path)).toEqual(["/v1/invoices", "/v1/invoiceitems", "/v1/invoices/in_1/finalize", "/v1/invoices/in_1/send"]);
+    expect(reqs.map((r) => `${r.method} ${r.path} ${r.headers["idempotency-key"] ?? ""}`.trim())).toEqual([
+      "POST /v1/invoices milestone_ms_1:create", "GET /v1/invoices/in_1", "POST /v1/invoiceitems milestone_ms_1:item",
+      "POST /v1/invoices/in_1/finalize milestone_ms_1:finalize", "POST /v1/invoices/in_1/send milestone_ms_1:send"]);
     expect(reqs[0].params.get("collection_method")).toBe("send_invoice");
     expect(reqs[0].params.get("metadata[milestone_id]")).toBe("ms_1");
-    expect(reqs[1].params.get("amount")).toBe("500000");
+    expect(reqs[2].params.get("amount")).toBe("500000");
+  });
+
+  it("resumes an invoice that was finalized before a failure, without adding a second item", async () => {
+    const { pay, reqs } = fakeStripe({
+      "POST /v1/invoices": () => ({ id: "in_1", status: "draft" }), // the replayed create
+      "GET /v1/invoices/in_1": () => ({ id: "in_1", status: "open", hosted_invoice_url: "https://invoice.stripe.test/in_1" }),
+      "POST /v1/invoices/in_1/send": () => ({ id: "in_1", status: "open" }),
+    });
+    expect(await pay.sendInvoice({ customerId: "cus_1", description: "x", amountCents: 100, dueDays: 14, metadata: {}, idempotencyKey: "order_balance_o1" }))
+      .toEqual({ id: "in_1", url: "https://invoice.stripe.test/in_1" });
+    expect(reqs.map((r) => r.path)).toEqual(["/v1/invoices", "/v1/invoices/in_1", "/v1/invoices/in_1/send"]);
   });
 
   it("onboards a new Express account, or reuses an existing one", async () => {

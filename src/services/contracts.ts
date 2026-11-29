@@ -65,7 +65,7 @@ export async function invoiceMilestone(ctx: Ctx, milestoneId: string) {
   const org = await getOrg(ctx.db, m.org_id);
   const description = m.confidential ? `Advisory services — ref ${m.engagement_id}` : `${m.engagement_title}: ${m.title}`;
   const inv = await ctx.pay.sendInvoice({ customerId: await ensureCustomerId(ctx, org), description,
-    amountCents: Number(m.amount_cents), dueDays: m.due_days, metadata: { milestone_id: m.id, org_id: org.id } });
+    amountCents: Number(m.amount_cents), dueDays: m.due_days, metadata: { milestone_id: m.id, org_id: org.id }, idempotencyKey: `milestone_${m.id}` });
   await ctx.db.query("update milestones set status='invoiced', provider_invoice_id=$2, invoice_url=$3 where id=$1", [m.id, inv.id, inv.url]);
   return inv;
 }

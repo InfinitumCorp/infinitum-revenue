@@ -38,8 +38,9 @@ export interface PaymentProvider {
     successUrl: string; cancelUrl: string }): Promise<{ id: string; url: string }>;
   paymentCheckout(a: { customerId: string; orgId: string; purpose: string; ref: string; items: LineItem[];
     successUrl: string; cancelUrl: string }): Promise<{ id: string; url: string }>;
+  /** Safe to call again with the same idempotencyKey (within 24 hours): it finishes the same invoice. */
   sendInvoice(a: { customerId: string; description: string; amountCents: number; dueDays: number;
-    metadata: Record<string, string> }): Promise<{ id: string; url: string }>;
+    metadata: Record<string, string>; idempotencyKey: string }): Promise<{ id: string; url: string }>;
   reportUsage(a: { customerId: string; meter: string; quantity: number; identifier: string; timestamp: Date }): Promise<void>;
   billingPortal(customerId: string, returnUrl: string): Promise<string>;
   connectOnboarding(a: { existingAccountId?: string | null; email?: string | null; returnUrl: string }): Promise<{ accountId: string; url: string }>;
@@ -129,14 +130,21 @@ export class StripePayments implements PaymentProvider {
   }
 
   async sendInvoice(a: Parameters<PaymentProvider["sendInvoice"]>[0]) {
-    const inv = await this.stripe.invoices.create({
+    // Each step is keyed, so a retry after a failure part-way continues the same invoice
+    // instead of opening a second one the customer could pay as well.
+    const created = await this.stripe.invoices.create({
       customer: a.customerId, collection_method: "send_invoice", days_until_due: a.dueDays,
       metadata: a.metadata, auto_advance: true,
-    });
-    await this.stripe.invoiceItems.create({ customer: a.customerId, invoice: inv.id, amount: a.amountCents, currency: "usd", description: a.description });
-    const sent = await this.stripe.invoices.finalizeInvoice(inv.id!);
-    await this.stripe.invoices.sendInvoice(sent.id!);
-    return { id: sent.id!, url: sent.hosted_invoice_url ?? "" };
+    }, { idempotencyKey: `${a.idempotencyKey}:create` });
+    // A replayed create returns the invoice as it was then; look at it as it is now.
+    let inv = created.status === "draft" ? await this.stripe.invoices.retrieve(created.id!) : created;
+    if (inv.status === "draft") {
+      await this.stripe.invoiceItems.create({ customer: a.customerId, invoice: inv.id, amount: a.amountCents, currency: "usd", description: a.description },
+        { idempotencyKey: `${a.idempotencyKey}:item` });
+      inv = await this.stripe.invoices.finalizeInvoice(inv.id!, {}, { idempotencyKey: `${a.idempotencyKey}:finalize` });
+    }
+    if (inv.status === "open") await this.stripe.invoices.sendInvoice(inv.id!, {}, { idempotencyKey: `${a.idempotencyKey}:send` });
+    return { id: inv.id!, url: inv.hosted_invoice_url ?? "" };
   }
 
   async reportUsage(a: Parameters<PaymentProvider["reportUsage"]>[0]) {
