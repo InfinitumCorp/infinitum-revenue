@@ -69,3 +69,30 @@ describe("usage bounds", () => {
     expect((await db.query("select count(*)::int as n from usage_events"))[0].n).toBe(0);
   });
 });
+
+describe("usage flush", () => {
+  it("retries overage Stripe missed, and skips events too old for Stripe instead of blocking on them", async () => {
+    const { orgId } = await billing.createOrg(ctx, { name: "Flush", kind: "business" });
+    const org = await billing.getOrg(db, orgId);
+    await billing.upsertSubscription(db, { providerSubscriptionId: "sub_f", orgId, planId: "scalvs_pro", status: "active", quantity: 1,
+      periodStart: new Date(Date.now() - 86400_000), periodEnd: new Date(Date.now() + 29 * 86400_000), cancelAtPeriodEnd: false });
+    const pay = ctx.pay as FakePayments;
+    const report = pay.reportUsage.bind(pay);
+    let down = true;
+    pay.reportUsage = async (a) => { if (down) throw new Error("stripe down"); return report(a); };
+    const errors = console.error, warn = console.warn;
+    console.error = () => {}; console.warn = () => {};
+    try {
+      // 2000 included, then 50 tasks of overage at 2 cents.
+      await billing.recordUsage(ctx, org, { meter: "scalvs_agent_task", quantity: 2050, idempotencyKey: "big" });
+      await db.query(`insert into usage_events (id, org_id, meter, quantity, billed_as, cost_cents, idempotency_key, occurred_at)
+        values ('use_ancient',$1,'scalvs_agent_task',10,'overage',20,'ancient', now() - interval '40 days')`, [orgId]);
+
+      expect(await billing.flushUnreportedUsage(ctx)).toEqual({ pending: 1, sent: 0, expired: 1, expiredCents: 20 });
+      down = false;
+      expect(await billing.flushUnreportedUsage(ctx)).toEqual({ pending: 1, sent: 1, expired: 1, expiredCents: 20 });
+      expect(pay.calls.filter((c) => c.op === "reportUsage").map((c) => c.args.quantity)).toEqual([50]);
+      expect(await billing.flushUnreportedUsage(ctx)).toMatchObject({ pending: 0, sent: 0 });
+    } finally { console.error = errors; console.warn = warn; }
+  });
+});
