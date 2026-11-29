@@ -78,6 +78,28 @@ describe.skipIf(!url).each([{ perRequest: false }, { perRequest: true }])("on re
     expect((await call("DELETE", "/v1/consents/hrvst", seller.apiKey)).body.delisted).toBe(1);
   });
 
+  it("holds up under concurrent requests: one payout, no allowance overspend, one credit topup", async () => {
+    const seller = (await call("POST", "/v1/signup", undefined, { name: "Racer", kind: "individual" })).body;
+    await db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref, available_at) values ('ern_race',$1,5000,'licence','race', now() - interval '1 day')", [seller.orgId]);
+    await call("POST", "/v1/payout-account", seller.apiKey, { method: "bank" });
+    const payouts = await Promise.all(Array.from({ length: 6 }, () => call("POST", "/v1/payouts", seller.apiKey)));
+    expect(payouts.filter((p) => p.status === 200)).toHaveLength(1);
+    expect((await call("GET", "/v1/earnings", seller.apiKey)).body.availableCents).toBe(0);
+
+    // Free tier, no credits: exactly the allowance is accepted, the rest gets 402.
+    const user = (await call("POST", "/v1/signup", undefined, { name: "Burst" })).body;
+    const uses = await Promise.all(Array.from({ length: 12 }, (_, i) =>
+      call("POST", "/v1/usage", user.apiKey, { meter: "scalvs_agent_task", quantity: 10, idempotencyKey: `burst-${i}` })));
+    expect(uses.filter((u) => u.status === 200)).toHaveLength(10); // scalvs_free includes 100
+    expect(uses.filter((u) => u.status === 402)).toHaveLength(2);
+
+    // The same Stripe event delivered concurrently is applied once.
+    const id = `evt_pg_dupe_${perRequest}`;
+    const e = { eventId: id, kind: "checkout.completed", sessionId: `cs_d_${perRequest}`, paymentIntentId: `pi_d_${perRequest}`, purpose: "credits", ref: "credits_25", orgId: user.orgId, amountCents: 2500 };
+    await Promise.all(Array.from({ length: 4 }, () => call("POST", "/v1/webhooks/payments", undefined, e, { "stripe-signature": "test" })));
+    expect((await call("GET", "/v1/me/entitlements", user.apiKey)).body.credits_cents).toBe(2500);
+  });
+
   it("registers Genesis Drop wallets", async () => {
     const wallet = perRequest ? "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" : "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T";
     const r = await call("POST", "/v1/drop/registrations", undefined, { wallet, picks: ["FIRM", "VEIL"] });
