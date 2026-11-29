@@ -22,3 +22,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # Bundle the Worker exactly as a deploy would (no Cloudflare account needed), so the auto-deploy
+      # gate never sees green on a commit that can't be deployed.
+      - run: npm run build
