@@ -29,21 +29,41 @@ export function createCidVerifier(opts: {
   fetch?: typeof fetch;
   /** JWKS cache lifetime. */
   ttlMs?: number;
+  /**
+   * Shortest gap between refetches forced by an unknown `kid`. Without it, anyone could send
+   * tokens with made-up key ids and make every request refetch the issuer's JWKS.
+   */
+  minRefreshMs?: number;
   now?: () => number;
 }): CidVerifier {
   const issuer = opts.issuer.replace(/\/+$/, "");
   const doFetch = opts.fetch ?? fetch;
   const ttl = opts.ttlMs ?? 10 * 60_000;
+  const minRefresh = opts.minRefreshMs ?? 60_000;
   const now = opts.now ?? Date.now;
   let cache: { at: number; keys: Jwk[] } | null = null;
+  let inflight: Promise<Jwk[]> | null = null;
+
+  const fetchKeys = async (): Promise<Jwk[]> => {
+    try {
+      const res = await doFetch(`${issuer}/protocol/openid-connect/certs`);
+      if (!res.ok) throw new Error(`Cumulus ID JWKS fetch failed: ${res.status}`);
+      const body = (await res.json()) as { keys?: Jwk[] };
+      cache = { at: now(), keys: body.keys ?? [] };
+      return cache.keys;
+    } catch (err) {
+      // Keep verifying with the keys we have while the issuer is unreachable.
+      if (cache) { console.error(err); return cache.keys; }
+      throw err;
+    }
+  };
+  // Concurrent requests share one fetch.
+  const load = () => (inflight ??= fetchKeys().finally(() => { inflight = null; }));
 
   const keys = async (force = false): Promise<Jwk[]> => {
-    if (!force && cache && now() - cache.at < ttl) return cache.keys;
-    const res = await doFetch(`${issuer}/protocol/openid-connect/certs`);
-    if (!res.ok) throw new Error(`Cumulus ID JWKS fetch failed: ${res.status}`);
-    const body = (await res.json()) as { keys?: Jwk[] };
-    cache = { at: now(), keys: body.keys ?? [] };
-    return cache.keys;
+    const age = cache ? now() - cache.at : Infinity;
+    if (cache && (force ? age < minRefresh : age < ttl)) return cache.keys;
+    return load();
   };
 
   const importKey = (jwk: Jwk, alg: string) =>

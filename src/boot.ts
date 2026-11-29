@@ -8,6 +8,19 @@ import { geoDataDir, readPersistedGeoRouting, resolveGeoEnabled } from "./geo/se
 import { createCidVerifier, DEFAULT_CID_ISSUER } from "./cid.js";
 
 /**
+ * Built once per process (per isolate on Workers, where bootFromEnv runs on every request), so
+ * the Cumulus ID JWKS cache and the Stripe price-id cache survive between requests. Keyed by the
+ * settings they were built from, so a changed secret or issuer gets a fresh instance.
+ */
+const memo = new Map<string, unknown>();
+function once<T>(key: string, make: () => T): T {
+  if (!memo.has(key)) memo.set(key, make());
+  return memo.get(key) as T;
+}
+/** Tests only. */
+export const resetBootMemo = () => memo.clear();
+
+/**
  * Builds the app from environment variables. Without DATABASE_URL / STRIPE_SECRET_KEY it runs fully local.
  *
  * `worker: true` (Cloudflare Workers): DATABASE_URL is required, the connection
@@ -22,7 +35,9 @@ export async function bootFromEnv(opts: { worker?: boolean } = {}) {
     if (process.env.DATABASE_URL) await db.exec(`create schema if not exists ${DB_SCHEMA}`);
     await migrate(db);
   }
-  const pay = process.env.STRIPE_SECRET_KEY ? StripePayments.fromEnv() : new FakePayments();
+  const pay = process.env.STRIPE_SECRET_KEY
+    ? once(`stripe\0${process.env.STRIPE_SECRET_KEY}\0${process.env.STRIPE_WEBHOOK_SECRET ?? ""}`, () => StripePayments.fromEnv())
+    : new FakePayments();
   if (process.env.NODE_ENV === "production" && pay instanceof FakePayments) throw new Error("STRIPE_SECRET_KEY is required in production");
   const adminApiKey = process.env.ADMIN_API_KEY ?? "";
   if (adminApiKey.length < 32) console.warn("ADMIN_API_KEY missing or shorter than 32 chars: admin routes are effectively disabled.");
@@ -53,11 +68,14 @@ export async function bootFromEnv(opts: { worker?: boolean } = {}) {
       recaptchaSecretKey: process.env.RECAPTCHA_SECRET_KEY?.trim() || undefined,
     },
     // Cumulus ID sign-in for product apps. CUMULUS_ID_ISSUER=off disables it.
-    cid: process.env.CUMULUS_ID_ISSUER === "off" ? undefined : createCidVerifier({
-      issuer: process.env.CUMULUS_ID_ISSUER || DEFAULT_CID_ISSUER,
-      audiences: (process.env.CUMULUS_ID_AUDIENCES ?? "").split(",").map((s) => s.trim()).filter(Boolean),
-    }),
+    cid: process.env.CUMULUS_ID_ISSUER === "off" ? undefined : cidVerifierFromEnv(),
   };
   attachAws(ctx);
   return { ctx, app: createApp(ctx) };
+}
+
+function cidVerifierFromEnv() {
+  const issuer = process.env.CUMULUS_ID_ISSUER || DEFAULT_CID_ISSUER;
+  const audiences = (process.env.CUMULUS_ID_AUDIENCES ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  return once(`cid\0${issuer}\0${audiences.join(",")}`, () => createCidVerifier({ issuer, audiences }));
 }

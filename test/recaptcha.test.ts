@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
-import { bootFromEnv } from "../src/boot.js";
+import { bootFromEnv, resetBootMemo } from "../src/boot.js";
 import type { Ctx } from "../src/context.js";
 import { migrate, pgliteDb, type Db } from "../src/db.js";
 import { FakePayments } from "../src/payments.js";
@@ -227,6 +227,30 @@ describe("bootFromEnv", () => {
       expect(ctx.config.recaptchaSecretKey).toBe("from-env");
       expect(ctx.pay).toBeInstanceOf(FakePayments);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reuses the Cumulus ID verifier and the Stripe client across boots, so their caches last", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "infinitum-memo-"));
+    process.env.PGLITE_DIR = dir;
+    process.env.STRIPE_SECRET_KEY = "sk_test_memo";
+    process.env.STRIPE_WEBHOOK_SECRET = "whsec_memo";
+    resetBootMemo();
+    try {
+      const a = (await bootFromEnv()).ctx;
+      await a.db.close?.();
+      const b = (await bootFromEnv()).ctx;
+      expect(b.cid).toBe(a.cid);
+      expect(b.pay).toBe(a.pay);
+      await b.db.close?.();
+      process.env.STRIPE_SECRET_KEY = "sk_test_rotated";
+      const c = (await bootFromEnv()).ctx;
+      expect(c.pay).not.toBe(a.pay);
+      expect(c.cid).toBe(a.cid);
+      await c.db.close?.();
+    } finally {
+      resetBootMemo();
       rmSync(dir, { recursive: true, force: true });
     }
   });

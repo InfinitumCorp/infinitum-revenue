@@ -42,6 +42,50 @@ describe("Cumulus ID token verification", () => {
   });
 });
 
+describe("Cumulus ID JWKS cache", () => {
+  it("throttles refetches forced by unknown key ids, shares one fetch, and survives an issuer outage", async () => {
+    const { jwk, sign } = await keyPair();
+    let fetches = 0, down = false, clock = 1_000_000;
+    const fakeFetch = (async () => {
+      fetches++;
+      await new Promise((r) => setTimeout(r, 5));
+      return down ? new Response("down", { status: 503 }) : new Response(JSON.stringify({ keys: [jwk] }));
+    }) as typeof fetch;
+    const verify = createCidVerifier({ issuer: ISSUER, fetch: fakeFetch, now: () => clock, ttlMs: 600_000, minRefreshMs: 60_000 });
+    const claims = { iss: ISSUER, sub: "user-1", exp: Math.floor(clock / 1000) + 300 };
+
+    // Concurrent first requests share one fetch.
+    const good = await sign(claims);
+    expect((await Promise.all([verify(good), verify(good), verify(good)])).every((c) => c?.sub === "user-1")).toBe(true);
+    expect(fetches).toBe(1);
+
+    // A flood of made-up key ids does not refetch inside the refresh window.
+    const bogus = await sign(claims, "made-up");
+    for (let i = 0; i < 5; i++) expect(await verify(bogus)).toBeNull();
+    expect(fetches).toBe(1);
+    clock += 61_000;
+    expect(await verify(bogus)).toBeNull();
+    expect(fetches).toBe(2);
+    expect(await verify(bogus)).toBeNull();
+    expect(fetches).toBe(2);
+
+    // When the TTL lapses and the issuer is down, the cached keys keep working.
+    down = true;
+    clock += 700_000;
+    const later = await sign({ ...claims, exp: Math.floor(clock / 1000) + 300 });
+    const errors = console.error;
+    console.error = () => {};
+    try { expect((await verify(later))?.sub).toBe("user-1"); } finally { console.error = errors; }
+    expect(fetches).toBe(3);
+  });
+
+  it("fails closed when the issuer has never answered", async () => {
+    const { sign } = await keyPair();
+    const verify = createCidVerifier({ issuer: ISSUER, fetch: (async () => new Response("down", { status: 503 })) as typeof fetch });
+    await expect(verify(await sign({ iss: ISSUER, sub: "u", exp: now() + 300 }))).rejects.toThrow(/JWKS/);
+  });
+});
+
 describe("customer API with a Cumulus ID token", () => {
   let db: Db, app: ReturnType<typeof createApp>;
   beforeEach(async () => {
