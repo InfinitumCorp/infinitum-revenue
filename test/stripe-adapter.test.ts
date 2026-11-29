@@ -163,6 +163,11 @@ describe("Stripe adapter: webhooks", () => {
     const ok = await signed(stripe, "checkout.session.completed", session);
     expect(await pay.parseWebhook(ok.payload, ok.header)).toEqual({ kind: "checkout.completed", eventId: "evt_1", sessionId: "cs_1",
       paymentIntentId: "pi_1", purpose: "credits", ref: "credits_25", orgId: "org_1", amountCents: 2500 });
+    // A delayed payment method (ACH, SEPA) completes unpaid and is applied when the money arrives.
+    const unpaid = await signed(stripe, "checkout.session.completed", { ...session, payment_status: "unpaid" });
+    expect(await pay.parseWebhook(unpaid.payload, unpaid.header)).toMatchObject({ kind: "ignored" });
+    const later = await signed(stripe, "checkout.session.async_payment_succeeded", session, "evt_9");
+    expect(await pay.parseWebhook(later.payload, later.header)).toMatchObject({ kind: "checkout.completed", eventId: "evt_9", ref: "credits_25" });
     for (const o of [{ ...session, mode: "subscription" }, { ...session, payment_status: "unpaid" }]) {
       const e = await signed(stripe, "checkout.session.completed", o);
       expect(await pay.parseWebhook(e.payload, e.header)).toEqual({ kind: "ignored", eventId: "evt_1", type: "checkout.session.completed" });
