@@ -42,6 +42,42 @@ describe("Cumulus ID token verification", () => {
   });
 });
 
+describe("Cumulus ID key cache", () => {
+  it("refetches for an unknown key id at most once a minute, and still picks up a rotated key", async () => {
+    const k1 = await keyPair();
+    const k2 = await keyPair();
+    let clock = 1_000_000, fetches = 0, served = [k1.jwk];
+    const fakeFetch = (async () => { fetches++; return new Response(JSON.stringify({ keys: served })); }) as typeof fetch;
+    const verify = createCidVerifier({ issuer: ISSUER, fetch: fakeFetch, now: () => clock });
+    const claims = () => ({ iss: ISSUER, sub: "u", exp: Math.floor(clock / 1000) + 300 });
+
+    expect(await verify(await k1.sign(claims()))).not.toBeNull();
+    expect(fetches).toBe(1);
+    for (let i = 0; i < 5; i++) expect(await verify(await k1.sign(claims(), `junk-${i}`))).toBeNull();
+    expect(fetches).toBe(1); // junk key ids inside the window cost nothing
+
+    served = [k1.jwk, { ...k2.jwk, kid: "k2" }];
+    clock += 61_000;
+    expect(await verify(await k2.sign(claims(), "k2"))).not.toBeNull();
+    expect(fetches).toBe(2);
+    expect(await verify(await k2.sign(claims(), "k2"))).not.toBeNull();
+    expect(fetches).toBe(2);
+  });
+
+  it("shares keys between verifiers for the same issuer (the Worker builds one per request)", async () => {
+    const { jwk, sign } = await keyPair();
+    const real = globalThis.fetch;
+    let fetches = 0;
+    globalThis.fetch = (async () => { fetches++; return new Response(JSON.stringify({ keys: [jwk] })); }) as typeof fetch;
+    try {
+      const issuer = "https://shared-cache.test/realms/x";
+      const token = await sign({ iss: issuer, sub: "u", exp: now() + 300 });
+      for (let i = 0; i < 3; i++) expect(await createCidVerifier({ issuer })(token)).not.toBeNull();
+      expect(fetches).toBe(1);
+    } finally { globalThis.fetch = real; }
+  });
+});
+
 describe("customer API with a Cumulus ID token", () => {
   let db: Db, app: ReturnType<typeof createApp>;
   beforeEach(async () => {

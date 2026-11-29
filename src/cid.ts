@@ -13,6 +13,14 @@ export type CidVerifier = (token: string) => Promise<CidClaims | null>;
 export const DEFAULT_CID_ISSUER = "https://id.cumuluscloud.app/realms/cumulus";
 
 type Jwk = JsonWebKey & { kid?: string; alg?: string; use?: string };
+export type JwksCache = { at: number; keys: Jwk[]; forcedAt?: number } | null;
+
+/**
+ * The Worker boots a fresh app (and verifier) for every request, so a cache held by the verifier
+ * would refetch the issuer's keys on every call. Verifiers that use the real fetch share this
+ * module-level cache per issuer, which lives as long as the isolate.
+ */
+const sharedJwks = new Map<string, { value: JwksCache }>();
 
 const b64url = (s: string) => {
   const b = s.replace(/-/g, "+").replace(/_/g, "/");
@@ -29,21 +37,35 @@ export function createCidVerifier(opts: {
   fetch?: typeof fetch;
   /** JWKS cache lifetime. */
   ttlMs?: number;
+  /** Shortest gap between refetches forced by an unknown key id, so junk tokens can't hammer the issuer. */
+  minRefreshMs?: number;
   now?: () => number;
 }): CidVerifier {
   const issuer = opts.issuer.replace(/\/+$/, "");
   const doFetch = opts.fetch ?? fetch;
   const ttl = opts.ttlMs ?? 10 * 60_000;
   const now = opts.now ?? Date.now;
-  let cache: { at: number; keys: Jwk[] } | null = null;
+  const minRefresh = opts.minRefreshMs ?? 60_000;
+  // A custom fetch (tests, other transports) gets a private cache.
+  let slot: { value: JwksCache };
+  if (opts.fetch) slot = { value: null };
+  else {
+    slot = sharedJwks.get(issuer) ?? { value: null };
+    sharedJwks.set(issuer, slot);
+  }
 
   const keys = async (force = false): Promise<Jwk[]> => {
-    if (!force && cache && now() - cache.at < ttl) return cache.keys;
+    const cache = slot.value;
+    if (cache) {
+      const fresh = now() - cache.at < ttl;
+      const recentlyForced = now() - (cache.forcedAt ?? cache.at) < minRefresh;
+      if (fresh && (!force || recentlyForced)) return cache.keys;
+    }
     const res = await doFetch(`${issuer}/protocol/openid-connect/certs`);
     if (!res.ok) throw new Error(`Cumulus ID JWKS fetch failed: ${res.status}`);
     const body = (await res.json()) as { keys?: Jwk[] };
-    cache = { at: now(), keys: body.keys ?? [] };
-    return cache.keys;
+    slot.value = { at: now(), keys: body.keys ?? [], forcedAt: now() };
+    return slot.value.keys;
   };
 
   const importKey = (jwk: Jwk, alg: string) =>
