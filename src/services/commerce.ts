@@ -68,5 +68,10 @@ export async function markOrderFulfilled(ctx: Ctx, orderId: string) {
   return o;
 }
 
+export async function getOrder(db: Db, orgId: string, orderId: string) {
+  const [o] = await db.query("select * from orders where id=$1 and org_id=$2", [orderId, orgId]);
+  return o ?? fail(404, "order_not_found", "Order not found");
+}
+
 export const listOrders = (db: Db, orgId: string) =>
   db.query("select * from orders where org_id=$1 order by created_at desc", [orgId]);

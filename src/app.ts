@@ -170,6 +170,8 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return o ? c.json(o) : fail(404, "org_not_found", "Organisation not found");
   });
   admin.get("/orgs/:id", async (c) => c.json(await billing.orgSummary(db, c.req.param("id"))));
+  // Product backends gate features server to server, with the same answer the app gets from /v1/me/entitlements.
+  admin.get("/orgs/:id/entitlements", async (c) => c.json(await billing.entitlements(db, await billing.getOrg(db, c.req.param("id")))));
   admin.post("/orgs/:id/credits", async (c) => {
     const b = await body(c, z.object({ deltaCents: z.number().int().min(-10_000_000).max(10_000_000), reason: z.enum(["promo", "adjustment"]),
       ref: z.string().min(1).max(200), note: z.string().max(500).optional() }));
@@ -279,6 +281,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json(await commerce.createOrder(ctx, c.get("org"), b), 201);
   });
   v1.get("/orders", async (c) => c.json(await commerce.listOrders(db, c.get("org").id)));
+  v1.get("/orders/:id", async (c) => c.json(await commerce.getOrder(db, c.get("org").id, c.req.param("id"))));
 
   v1.post("/consents", async (c) => {
     const b = await body(c, z.object({ product, purpose: z.string().default("data_licensing") }));

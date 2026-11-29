@@ -137,3 +137,18 @@ describe("order balance", () => {
     expect(pay.calls.filter((c) => c.op === "sendInvoice")).toHaveLength(1);
   });
 });
+
+describe("order and entitlement lookups", () => {
+  it("shows one order to its owner only, and entitlements to the operator", async () => {
+    const a = await signup("A"), b = await signup("B");
+    const o = (await call("POST", "/v1/orders", a.apiKey, { items: [{ sku: "throne_book_14", quantity: 1 }] })).body;
+    expect((await call("GET", `/v1/orders/${o.orderId}`, a.apiKey)).body).toMatchObject({ id: o.orderId, status: "pending_payment" });
+    expect((await call("GET", `/v1/orders/${o.orderId}`, b.apiKey)).status).toBe(404);
+
+    const ADMIN = "a".repeat(40);
+    const ent = await call("GET", `/v1/admin/orgs/${a.orgId}/entitlements`, ADMIN);
+    expect(ent.body).toEqual((await call("GET", "/v1/me/entitlements", a.apiKey)).body);
+    expect((await call("GET", `/v1/admin/orgs/${a.orgId}/entitlements`, a.apiKey)).status).toBe(401);
+    expect((await call("GET", "/v1/admin/orgs/org_nope/entitlements", ADMIN)).status).toBe(404);
+  });
+});

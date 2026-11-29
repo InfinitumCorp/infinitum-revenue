@@ -108,7 +108,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `GET /v1/usage` | Usage events, newest first (`meter`, `limit` up to 200, `before` = the `nextBefore` of the previous page) |
 | `GET /v1/credits` | Credit balance and ledger (top-ups, usage draws, refund claw-backs), paged like `/v1/usage` |
 | `POST /v1/credits/checkout` | Buy a prepaid credit pack |
-| `POST /v1/orders`, `GET /v1/orders` | Hardware order (full payment or deposit; optional `returnUrl`) |
+| `POST /v1/orders`, `GET /v1/orders`, `GET /v1/orders/:id` | Hardware order (full payment or deposit; optional `returnUrl`) |
 | `POST /v1/consents`, `DELETE /v1/consents/:product` | Grant / withdraw data-licensing consent |
 | `POST /v1/marketplace/assets` | List a consented data asset |
 | `GET /v1/marketplace/:product/assets` | Browse live assets |
@@ -123,7 +123,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `GET /v1/engagements` | Client view of engagements and milestones |
 | `POST /v1/licences/verify`, `GET /v1/licences/public-key` | Verify a signed licence (devices can verify offline with the public key) |
 | `POST /v1/webhooks/payments` | Stripe webhook (signature-verified, processed once) |
-| **Admin** | `GET orgs/:id` (support summary: plan, keys, credits, earnings, recent audit), `orgs/:id/credits` (`promo` or `adjustment`, idempotent on `ref`, never below zero), `orgs/:id/approve`, `orgs/:id/verify-defense`, `orgs/:id/usage`, `engagements`, `milestones/:id/invoice`, `orders/:id/invoice-balance`, `orders/:id/fulfil`, `licences` (issue/revoke), `usage/flush`, `reports/revenue` |
+| **Admin** | `GET orgs/:id` (support summary: plan, keys, credits, earnings, recent audit), `GET orgs/:id/entitlements` (same shape as `/v1/me/entitlements`, for product backends), `orgs/:id/credits` (`promo` or `adjustment`, idempotent on `ref`, never below zero), `orgs/:id/approve`, `orgs/:id/verify-defense`, `orgs/:id/usage`, `engagements`, `milestones/:id/invoice`, `orders/:id/invoice-balance`, `orders/:id/fulfil`, `licences` (issue/revoke), `usage/flush`, `reports/revenue` |
 
 Product backends (SCALVS.ai, Cumulus, etc.) report usage with `POST /v1/admin/orgs/:orgId/usage` using the admin key, and gate
 features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
