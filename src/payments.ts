@@ -185,6 +185,12 @@ export class StripePayments implements PaymentProvider {
       case "customer.subscription.created":
       case "customer.subscription.updated":
       case "customer.subscription.deleted": {
+        // Stripe doesn't deliver events in order. Map the subscription as it is now, so a late, older
+        // event can't overwrite a newer state (e.g. bring back a plan that was since cancelled).
+        if (e.type !== "customer.subscription.deleted") {
+          try { Object.assign(o, await this.stripe.subscriptions.retrieve(o.id)); }
+          catch (err) { console.warn("subscription refetch failed; using the event payload", o.id, err instanceof Error ? err.message : err); }
+        }
         const planItem = o.items?.data?.find((i: any) => !i.price?.recurring?.meter) ?? o.items?.data?.[0];
         const ps = planItem?.current_period_start ?? o.current_period_start;
         const pe = planItem?.current_period_end ?? o.current_period_end;

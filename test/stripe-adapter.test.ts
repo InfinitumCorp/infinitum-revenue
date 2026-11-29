@@ -178,13 +178,30 @@ describe("Stripe adapter: webhooks", () => {
         { price: { recurring: { meter: null } }, quantity: 3, current_period_start: 1_700_000_000, current_period_end: 1_702_592_000 },
       ] },
     };
-    const up = await signed(stripe, "customer.subscription.updated", sub);
-    expect(await pay.parseWebhook(up.payload, up.header)).toEqual({
+    const { pay: livePay, stripe: liveStripe } = fakeStripe({ "GET /v1/subscriptions/sub_1": () => sub });
+    const up = await signed(liveStripe, "customer.subscription.updated", { id: "sub_1", object: "subscription", status: "incomplete", metadata: {} });
+    // The (stale) payload is replaced by the live subscription.
+    expect(await livePay.parseWebhook(up.payload, up.header)).toEqual({
       kind: "subscription.updated", eventId: "evt_1", providerSubscriptionId: "sub_1", orgId: "org_1", planId: "scalvs_pro",
       status: "active", quantity: 3, periodStart: new Date(1_700_000_000_000), periodEnd: new Date(1_702_592_000_000), cancelAtPeriodEnd: true,
     });
     const del = await signed(stripe, "customer.subscription.deleted", sub, "evt_2");
     expect(await pay.parseWebhook(del.payload, del.header)).toMatchObject({ status: "canceled", eventId: "evt_2" });
+  });
+
+  it("applies a late, out-of-order subscription event as the subscription is now", async () => {
+    const live = { id: "sub_7", object: "subscription", status: "canceled", cancel_at_period_end: false,
+      metadata: { org_id: "org_1", plan_id: "scalvs_pro" }, items: { data: [{ price: { recurring: {} }, quantity: 1 }] } };
+    const { pay, stripe, reqs } = fakeStripe({ "GET /v1/subscriptions/sub_7": () => live });
+    const stale = await signed(stripe, "customer.subscription.updated", { ...live, status: "active" }, "evt_old");
+    expect(await pay.parseWebhook(stale.payload, stale.header)).toMatchObject({ status: "canceled", providerSubscriptionId: "sub_7" });
+    expect(reqs.some((r) => r.path === "/v1/subscriptions/sub_7")).toBe(true);
+  });
+
+  it("falls back to the event payload when the refetch fails", async () => {
+    const { pay, stripe } = fakeStripe(); // no subscription route: the refetch 404s
+    const e = await signed(stripe, "customer.subscription.created", { id: "sub_8", status: "trialing", metadata: { org_id: "o", plan_id: "scalvs_pro" }, items: { data: [] } });
+    expect(await pay.parseWebhook(e.payload, e.header)).toMatchObject({ status: "trialing", providerSubscriptionId: "sub_8", quantity: 1 });
   });
 
   it("maps paid payment Checkout and ignores subscription or unpaid sessions", async () => {
