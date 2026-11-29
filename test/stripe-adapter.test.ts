@@ -38,7 +38,7 @@ const priceFor = (r: Req) => list([{ id: `price_${r.query.get("lookup_keys[0]")}
 describe("StripePayments adapter", () => {
   it("creates customers idempotently and reuses existing ones", async () => {
     const { stripe, reqs } = fakeStripe({ "POST /v1/customers": () => ({ id: "cus_1", object: "customer" }) });
-    const p = new StripePayments(stripe, "whsec_x");
+    const p = new StripePayments(stripe, "whsec_x", new Map());
     expect(await p.ensureCustomer({ id: "org1", name: "Acme", email: "a@b.co" })).toBe("cus_1");
     expect(reqs[0].form.get("metadata[org_id]")).toBe("org1");
     expect(reqs[0].headers.get("idempotency-key")).toBe("customer_org1");
@@ -53,7 +53,7 @@ describe("StripePayments adapter", () => {
       "GET /v1/prices": priceFor,
       "POST /v1/checkout/sessions": () => ({ id: "cs_1", object: "checkout.session", url: "https://checkout.stripe.test/cs_1" }),
     });
-    const p = new StripePayments(stripe, "whsec_x");
+    const p = new StripePayments(stripe, "whsec_x", new Map());
     const args = { customerId: "cus_1", orgId: "org1", planId: plan.id, quantity: 3, trialDays: 14,
       successUrl: "https://app.test/ok", cancelUrl: "https://app.test/no" };
     expect(await p.subscriptionCheckout(args)).toEqual({ id: "cs_1", url: "https://checkout.stripe.test/cs_1" });
@@ -74,16 +74,37 @@ describe("StripePayments adapter", () => {
     expect(reqs.filter((r) => r.path === "/v1/prices").length).toBe(before);
   });
 
+  it("shares the price cache across provider instances and refreshes it after the TTL", async () => {
+    const plan = PLANS.find((p) => p.channel !== "contract" && !p.overage && p.priceCents > 0)!;
+    let gen = 1;
+    const { stripe, reqs } = fakeStripe({
+      "GET /v1/prices": (r) => list([{ id: `price_${r.query.get("lookup_keys[0]")}_v${gen}` }]),
+      "POST /v1/checkout/sessions": () => ({ id: "cs", url: "https://c.test" }),
+    });
+    const cache = new Map();
+    let clock = 0;
+    const args = { customerId: "c", orgId: "o", planId: plan.id, quantity: 1, successUrl: "https://a.test", cancelUrl: "https://a.test" };
+    const priceOf = () => reqs.filter((r) => r.path === "/v1/checkout/sessions").at(-1)!.form.get("line_items[0][price]");
+    // One provider per request, as on Workers.
+    await new StripePayments(stripe, "w", cache, () => clock).subscriptionCheckout(args);
+    await new StripePayments(stripe, "w", cache, () => clock).subscriptionCheckout(args);
+    expect(reqs.filter((r) => r.path === "/v1/prices")).toHaveLength(1);
+    gen = 2; // stripe:sync replaced the price
+    clock += 11 * 60_000;
+    await new StripePayments(stripe, "w", cache, () => clock).subscriptionCheckout(args);
+    expect(priceOf()).toBe(`price_${lookupKey(plan.id)}_v2`);
+  });
+
   it("names the sync script when a price lookup key is missing", async () => {
     const { stripe } = fakeStripe({ "GET /v1/prices": () => list([]) });
     const plan = PLANS.find((p) => p.channel !== "contract")!;
-    await expect(new StripePayments(stripe, "whsec_x").subscriptionCheckout({ customerId: "cus_1", orgId: "o", planId: plan.id,
+    await expect(new StripePayments(stripe, "whsec_x", new Map()).subscriptionCheckout({ customerId: "cus_1", orgId: "o", planId: plan.id,
       quantity: 1, successUrl: "https://a.test", cancelUrl: "https://a.test" })).rejects.toThrow(/stripe:sync/);
   });
 
   it("payment checkout uses inline USD price data and tags the payment intent", async () => {
     const { stripe, reqs } = fakeStripe({ "POST /v1/checkout/sessions": () => ({ id: "cs_2", url: "https://c.test/cs_2" }) });
-    await new StripePayments(stripe, "whsec_x").paymentCheckout({ customerId: "cus_1", orgId: "org1", purpose: "order", ref: "ord_1",
+    await new StripePayments(stripe, "whsec_x", new Map()).paymentCheckout({ customerId: "cus_1", orgId: "org1", purpose: "order", ref: "ord_1",
       items: [{ name: "Device", amountCents: 49900, quantity: 2 }], successUrl: "https://a.test/s", cancelUrl: "https://a.test/c" });
     const f = reqs[0].form;
     expect(f.get("mode")).toBe("payment");
@@ -101,7 +122,7 @@ describe("StripePayments adapter", () => {
       "POST /v1/invoices/:id/finalize": () => ({ id: "in_1", object: "invoice", hosted_invoice_url: "https://inv.test/in_1" }),
       "POST /v1/invoices/:id/send": () => ({ id: "in_1", object: "invoice" }),
     });
-    const out = await new StripePayments(stripe, "whsec_x").sendInvoice({ customerId: "cus_1", description: "Milestone 1",
+    const out = await new StripePayments(stripe, "whsec_x", new Map()).sendInvoice({ customerId: "cus_1", description: "Milestone 1",
       amountCents: 250000, dueDays: 30, metadata: { milestone_id: "m1" } });
     expect(out).toEqual({ id: "in_1", url: "https://inv.test/in_1" });
     expect(reqs.map((r) => r.path)).toEqual(["/v1/invoices", "/v1/invoiceitems", "/v1/invoices/in_1/finalize", "/v1/invoices/in_1/send"]);
@@ -114,7 +135,7 @@ describe("StripePayments adapter", () => {
 
   it("reports usage as a billing meter event", async () => {
     const { stripe, reqs } = fakeStripe({ "POST /v1/billing/meter_events": () => ({ object: "billing.meter_event" }) });
-    await new StripePayments(stripe, "whsec_x").reportUsage({ customerId: "cus_1", meter: "m_x", quantity: 7, identifier: "u_1",
+    await new StripePayments(stripe, "whsec_x", new Map()).reportUsage({ customerId: "cus_1", meter: "m_x", quantity: 7, identifier: "u_1",
       timestamp: new Date("2026-11-01T00:00:10Z") });
     const f = reqs[0].form;
     expect(f.get("event_name")).toBe("m_x");
@@ -132,7 +153,7 @@ describe("StripePayments adapter", () => {
       "POST /v1/transfers": () => ({ id: "tr_1" }),
       "POST /v1/refunds": () => ({ id: "re_1" }),
     });
-    const p = new StripePayments(stripe, "whsec_x");
+    const p = new StripePayments(stripe, "whsec_x", new Map());
     expect(await p.billingPortal("cus_1", "https://a.test/b")).toBe("https://portal.test");
     expect(await p.connectOnboarding({ email: "c@d.co", returnUrl: "https://a.test/r" })).toEqual({ accountId: "acct_1", url: "https://connect.test/acct" });
     const acct = reqs.find((r) => r.path === "/v1/accounts")!;

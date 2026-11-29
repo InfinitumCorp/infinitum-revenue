@@ -42,9 +42,16 @@ export interface PaymentProvider {
 export const lookupKey = (id: string) => `inf_${id}`;
 export const meterLookupKey = (meterId: string) => `inf_meter_${meterId}`;
 
+/**
+ * Lookup key → price id. Module level, because the Worker builds a new provider for every request.
+ * Entries expire so a price replaced by `stripe:sync` (same lookup key, new id) is picked up.
+ */
+const PRICE_TTL_MS = 10 * 60_000;
+const sharedPriceCache = new Map<string, { id: string; at: number }>();
+
 export class StripePayments implements PaymentProvider {
-  private priceCache = new Map<string, string>();
-  constructor(private stripe: Stripe, private webhookSecret: string) {}
+  constructor(private stripe: Stripe, private webhookSecret: string,
+    private priceCache: Map<string, { id: string; at: number }> = sharedPriceCache, private now: () => number = Date.now) {}
 
   static fromEnv() {
     const key = process.env.STRIPE_SECRET_KEY;
@@ -56,11 +63,11 @@ export class StripePayments implements PaymentProvider {
 
   private async priceId(key: string) {
     const hit = this.priceCache.get(key);
-    if (hit) return hit;
+    if (hit && this.now() - hit.at < PRICE_TTL_MS) return hit.id;
     const res = await this.stripe.prices.list({ lookup_keys: [key], active: true, limit: 1 });
     const id = res.data[0]?.id;
     if (!id) throw new Error(`Stripe price with lookup key ${key} not found. Run npm run stripe:sync.`);
-    this.priceCache.set(key, id);
+    this.priceCache.set(key, { id, at: this.now() });
     return id;
   }
 
