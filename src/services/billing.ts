@@ -211,12 +211,18 @@ export async function upsertSubscription(db: Db, e: {
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
      on conflict (provider_subscription_id) do update set plan_id=excluded.plan_id, product=excluded.product,
        status=excluded.status, quantity=excluded.quantity, current_period_start=excluded.current_period_start,
-       current_period_end=excluded.current_period_end, cancel_at_period_end=excluded.cancel_at_period_end, updated_at=now()`,
+       current_period_end=excluded.current_period_end, cancel_at_period_end=excluded.cancel_at_period_end, updated_at=now()
+     -- Stripe delivers events out of order and a canceled subscription never comes back, so a late
+     -- created/updated event must not revive one we already saw deleted.
+     where subscriptions.status <> 'canceled'`,
     [newId("sub"), e.orgId, plan.id, plan.product, e.status, e.quantity, e.providerSubscriptionId,
      e.periodStart, e.periodEnd, e.cancelAtPeriodEnd]);
 }
 
 // ------------------------------------------------------------- usage metering
+
+/** Rounds to 6 decimal places, enough for fractional-cent meters without binary float noise. */
+const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
 function periodFor(sub: any | null, now = new Date()) {
   if (sub?.current_period_start && sub?.current_period_end) return { start: new Date(sub.current_period_start), end: new Date(sub.current_period_end) };
@@ -264,7 +270,7 @@ export async function recordUsage(ctx: Ctx, org: Org, a: { meter: string; quanti
     let cost = 0;
     const id = newId("use");
     if (extra > 0) {
-      cost = extra * meter.unitPriceCents;
+      cost = round6(extra * meter.unitPriceCents);
       if (plan?.overage && sub) {
         billedAs = "overage";
       } else {
@@ -305,7 +311,8 @@ export async function flushUnreportedUsage(ctx: Ctx) {
   let sent = 0;
   for (const r of rows) {
     const unit = getMeter(r.meter)!.unitPriceCents;
-    const qty = unit ? Number(r.cost_cents) / unit : Number(r.quantity); // overage part only
+    // Overage part only. Fractional unit prices (e.g. 0.1¢) leave float noise in cost/unit, so round it off.
+    const qty = unit ? round6(Number(r.cost_cents) / unit) : Number(r.quantity);
     try {
       await ctx.pay.reportUsage({ customerId: r.provider_customer_id, meter: r.meter, quantity: qty, identifier: r.id, timestamp: new Date(r.occurred_at) });
       await ctx.db.query("update usage_events set reported_at=now() where id=$1", [r.id]);

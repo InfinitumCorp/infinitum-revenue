@@ -114,6 +114,41 @@ describe("subscriptions", () => {
     expect(report.body.recurring.byProduct.scalvs).toBe(2900);
   });
 
+  it("keeps a canceled subscription canceled when Stripe delivers older events late", async () => {
+    const { apiKey, orgId } = await signup("Late");
+    const sub = { kind: "subscription.updated", providerSubscriptionId: "sub_late", orgId, planId: "scalvs_pro", status: "active",
+      quantity: 1, periodStart: new Date(Date.now() - 86400000), periodEnd: new Date(Date.now() + 86400000 * 29), cancelAtPeriodEnd: false };
+    await webhook({ ...sub } as any);
+    await webhook({ ...sub, status: "canceled" } as any);
+    // customer.subscription.created / an earlier .updated arriving after .deleted
+    await webhook({ ...sub, status: "active" } as any);
+    await webhook({ kind: "invoice.failed", invoiceId: "in_late", customerId: `cus_${orgId}`, providerSubscriptionId: "sub_late" } as any);
+    const scalvs = (await call("GET", "/v1/me/entitlements", apiKey)).body.products.find((p: any) => p.product === "scalvs");
+    expect(scalvs?.status ?? "free").not.toBe("active");
+    const [row] = await db.query("select status from subscriptions where provider_subscription_id='sub_late'");
+    expect(row.status).toBe("canceled");
+
+    // A new subscription after cancellation is a new Stripe id and works as normal.
+    await webhook({ ...sub, providerSubscriptionId: "sub_again" } as any);
+    expect((await call("GET", "/v1/me/entitlements", apiKey)).body.products.find((p: any) => p.product === "scalvs").status).toBe("active");
+  });
+
+  it("retries failed overage reports with a clean quantity on fractional-cent meters", async () => {
+    const { apiKey, orgId } = await signup("Chain");
+    await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_fm", orgId, planId: "firmament_dev", status: "active",
+      quantity: 1, periodStart: new Date(Date.now() - 86400000), periodEnd: new Date(Date.now() + 86400000 * 29), cancelAtPeriodEnd: false } as any);
+    const real = pay.reportUsage.bind(pay);
+    pay.reportUsage = async () => { throw new Error("stripe down"); };
+    const over = await call("POST", "/v1/usage", apiKey, { meter: "firmament_attestation", quantity: 10003, idempotencyKey: "fm1" });
+    expect(over.body.billed_as).toBe("overage");
+    expect(Number(over.body.cost_cents)).toBe(0.3);
+    pay.reportUsage = real;
+    const flushed = await call("POST", "/v1/admin/usage/flush", ADMIN);
+    expect(flushed.body).toMatchObject({ pending: 1, sent: 1 });
+    const reported = pay.calls.filter((c) => c.op === "reportUsage");
+    expect(reported.map((c) => c.args.quantity)).toEqual([3]);
+  });
+
   it("enforces channels: sales-assisted needs approval, contract plans never self-serve, kinds are respected", async () => {
     const { apiKey, orgId } = await signup("Bank");
     expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "eidetic_enterprise" })).body.error.code).toBe("approval_required");
