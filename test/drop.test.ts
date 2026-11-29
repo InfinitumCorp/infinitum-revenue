@@ -106,4 +106,12 @@ describe("per-connection limit under parallel requests", () => {
     expect([a.status, b.status].sort()).toEqual([200, 201]);
     expect(a.body.position).toBe(b.body.position);
   });
+
+  it("keeps the losing request's picks when the same wallet registers twice at once", async () => {
+    const w = wallet();
+    await Promise.all([["FIRM"], ["VEIL"]].map((picks) => call("POST", "/v1/drop/registrations", { wallet: w, picks })));
+    const after = (await call("GET", `/v1/drop/wallets/${w}`)).body.picks;
+    expect(after).toHaveLength(1); // the last write wins, as with a normal re-registration; neither is dropped silently
+    // Note: PGlite runs one query at a time, so these tests check the outcome, not the lock itself.
+  });
 });

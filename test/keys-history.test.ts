@@ -212,3 +212,38 @@ describe("usage flush", () => {
     expect((await call("POST", "/v1/admin/usage/flush", ADMIN)).body).toEqual({ pending: 0, sent: 0, stale: 1, staleCents: 50 });
   });
 });
+
+describe("repeated subscription checkout", () => {
+  it("returns the open session for the same request, and a new one when anything differs or a subscription appeared", async () => {
+    const pay = ctx.pay as FakePayments;
+    const { apiKey, orgId } = await signup("Team Co");
+    const co = (b: Record<string, unknown>) => call("POST", "/v1/subscriptions/checkout", apiKey, b);
+    const sessions = () => pay.calls.filter((c) => c.op === "subscriptionCheckout").length;
+
+    const a = (await co({ planId: "scalvs_team", quantity: 3 })).body;
+    const b = (await co({ planId: "scalvs_team", quantity: 3 })).body;
+    expect(b).toEqual(a);
+    expect(sessions()).toBe(1);
+    expect((await co({ planId: "scalvs_team", quantity: 4 })).body.id).not.toBe(a.id);
+    expect((await co({ planId: "scalvs_team", quantity: 3, returnUrl: "https://scalvs.app/billing" })).body.id).not.toBe(a.id);
+    expect(sessions()).toBe(3);
+
+    // Once a subscription for the product exists (then ends), an old session is not handed out again.
+    await webhook({ kind: "subscription.updated", orgId, planId: "scalvs_team", status: "canceled", quantity: 3, providerSubscriptionId: "sub_r",
+      periodStart: null, periodEnd: null, cancelAtPeriodEnd: false });
+    expect((await co({ planId: "scalvs_team", quantity: 3 })).body.id).not.toBe(a.id);
+  });
+});
+
+describe("webhook when the provider can't be reached", () => {
+  it("answers 503 so the event is redelivered, and doesn't mark it processed", async () => {
+    const { ProviderUnavailableError } = await import("../src/payments.js");
+    const pay = ctx.pay as FakePayments;
+    const orig = pay.parseWebhook.bind(pay);
+    pay.parseWebhook = async () => { throw new ProviderUnavailableError("down"); };
+    const res = await app.request("/v1/webhooks/payments", { method: "POST", headers: { "stripe-signature": "test" }, body: "{}" });
+    expect(res.status).toBe(503);
+    pay.parseWebhook = orig;
+    expect((await db.query("select count(*)::int as n from webhook_events"))[0].n).toBe(0);
+  });
+});

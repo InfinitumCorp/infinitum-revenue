@@ -4,7 +4,7 @@
  */
 import Stripe from "stripe";
 import { describe, expect, it } from "vitest";
-import { StripePayments } from "../src/payments.js";
+import { ProviderUnavailableError, StripePayments } from "../src/payments.js";
 
 const WHSEC = "whsec_test_secret";
 
@@ -198,7 +198,14 @@ describe("Stripe adapter: webhooks", () => {
     expect(reqs.some((r) => r.path === "/v1/subscriptions/sub_7")).toBe(true);
   });
 
-  it("falls back to the event payload when the refetch fails", async () => {
+  it("fails the webhook (for redelivery) when Stripe can't be read, instead of applying a stale payload", async () => {
+    const { pay, stripe } = fakeStripe({ "GET /v1/subscriptions/sub_9": () =>
+      new Response(JSON.stringify({ error: { type: "api_error", message: "overloaded" } }), { status: 500 }) });
+    const e = await signed(stripe, "customer.subscription.updated", { id: "sub_9", status: "active", metadata: {}, items: { data: [] } });
+    await expect(pay.parseWebhook(e.payload, e.header)).rejects.toBeInstanceOf(ProviderUnavailableError);
+  });
+
+  it("uses the event payload when the subscription no longer exists in Stripe", async () => {
     const { pay, stripe } = fakeStripe(); // no subscription route: the refetch 404s
     const e = await signed(stripe, "customer.subscription.created", { id: "sub_8", status: "trialing", metadata: { org_id: "o", plan_id: "scalvs_pro" }, items: { data: [] } });
     expect(await pay.parseWebhook(e.payload, e.header)).toMatchObject({ status: "trialing", providerSubscriptionId: "sub_8", quantity: 1 });

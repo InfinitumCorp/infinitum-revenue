@@ -120,6 +120,8 @@ export async function register(ctx: Ctx, input: { wallet: string; picks: string[
     }
     return tx.query("insert into drop_registrations (wallet, picks, ip_hash) values ($1, $2, $3) on conflict (wallet) do nothing returning wallet", [wallet, picks, hash]);
   });
-  // A parallel request may have registered the same wallet first: it keeps that place in line.
+  // A parallel request may have registered the same wallet first: it keeps that place in line, and this
+  // request's picks are applied as an update, as a re-registration would be.
+  if (!inserted.length) await db.query("update drop_registrations set picks = $2, updated_at = now() where wallet = $1", [wallet, picks]);
   return { ...(await entry(db, wallet))!, created: inserted.length === 1 };
 }

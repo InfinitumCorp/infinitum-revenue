@@ -5,6 +5,9 @@
 import Stripe from "stripe";
 import { METERS, PLANS, HARDWARE, getPlan } from "./catalog.js";
 
+/** The provider couldn't be reached while handling a verified webhook; answer 5xx so it is redelivered. */
+export class ProviderUnavailableError extends Error {}
+
 export interface LineItem { name: string; amountCents: number; quantity: number }
 
 export type PaymentEvent =
@@ -189,7 +192,11 @@ export class StripePayments implements PaymentProvider {
         // event can't overwrite a newer state (e.g. bring back a plan that was since cancelled).
         if (e.type !== "customer.subscription.deleted") {
           try { Object.assign(o, await this.stripe.subscriptions.retrieve(o.id)); }
-          catch (err) { console.warn("subscription refetch failed; using the event payload", o.id, err instanceof Error ? err.message : err); }
+          catch (err: any) {
+            // Gone from Stripe: the payload is all there is. Anything else (outage, rate limit) must not fall
+            // back to a possibly stale payload; fail so Stripe redelivers the event later.
+            if (err?.statusCode !== 404) throw new ProviderUnavailableError(`subscription refetch failed for ${o.id}: ${err?.message ?? err}`);
+          }
         }
         const planItem = o.items?.data?.find((i: any) => !i.price?.recurring?.meter) ?? o.items?.data?.[0];
         const ps = planItem?.current_period_start ?? o.current_period_start;

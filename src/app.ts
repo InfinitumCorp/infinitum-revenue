@@ -18,6 +18,7 @@ import * as keys from "./services/keys.js";
 import { geoMiddleware } from "./geo/hook.js";
 import { looksLikeJwt } from "./cid.js";
 import { openApiDocument } from "./openapi.js";
+import { ProviderUnavailableError } from "./payments.js";
 import { BODIES, QUERIES } from "./api-schemas.js";
 
 type Env = { Variables: { org: billing.Org; auth: keys.Auth } };
@@ -133,7 +134,14 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   app.post("/v1/webhooks/payments", async (c) => {
     let event;
     try { event = await ctx.pay.parseWebhook(await c.req.text(), c.req.header("stripe-signature")); }
-    catch { return c.json({ error: { code: "bad_signature", message: "Webhook signature verification failed" } }, 400); }
+    catch (err) {
+      if (err instanceof ProviderUnavailableError) {
+        console.error(err.message);
+        ctx.aws?.webhookFailed();
+        return c.json({ error: { code: "provider_unavailable", message: "Try again later" } }, 503);
+      }
+      return c.json({ error: { code: "bad_signature", message: "Webhook signature verification failed" } }, 400);
+    }
     try {
       const result = await handlePaymentEvent(ctx, event);
       ctx.aws?.paymentProcessed(paymentNotice(event, result));

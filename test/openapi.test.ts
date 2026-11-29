@@ -40,5 +40,9 @@ describe("OpenAPI document", () => {
     expect(doc.paths["/v1/subscriptions/checkout"].post.requestBody.content["application/json"].schema.properties.quantity.default).toBe(1);
     expect(doc.paths["/v1/usage"].get.parameters.map((p: any) => p.name)).toEqual(["limit", "before", "meter"]);
     expect(doc.paths["/v1/catalog"].get.requestBody).toBeUndefined();
+    // Bodies whose fields are all optional may be left out entirely.
+    expect(doc.paths["/v1/usage"].post.requestBody.required).toBe(true);
+    expect(doc.paths["/v1/me/api-keys"].post.requestBody.required).toBe(false);
+    expect(doc.paths["/v1/billing/portal"].post.requestBody.required).toBe(false);
   });
 });

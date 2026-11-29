@@ -113,7 +113,7 @@ export function openApiDocument(serverUrl?: string) {
     (paths[path] ??= {})[method] = {
       tags: [tag], summary, security: SECURITY[auth],
       ...(params.length ? { parameters: params } : {}),
-      ...(bodySchema ? { requestBody: { required: true, content: { "application/json": { schema: jsonSchema(bodySchema) } } } } : {}),
+      ...(bodySchema ? { requestBody: { required: !bodySchema.safeParse({}).success, content: { "application/json": { schema: jsonSchema(bodySchema) } } } } : {}),
       responses: {
         "2XX": { description: "Success" },
         default: { description: "Error", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },

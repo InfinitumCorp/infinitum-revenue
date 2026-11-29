@@ -213,6 +213,9 @@ export function checkoutUrls(ctx: Ctx, returnUrl?: string, ref?: Record<string, 
 export const portalReturnUrl = (ctx: Ctx, returnUrl?: string) =>
   checkReturnUrl(ctx, returnUrl)?.toString() ?? `${ctx.config.publicUrl}/billing`;
 
+/** Stripe Checkout sessions stay payable for 24 hours; reuse one for a little less than that. */
+const CHECKOUT_REUSE_HOURS = 23;
+
 export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: string, quantity = 1, returnUrl?: string) {
   const plan = getPlan(planId) ?? fail(404, "plan_not_found", `Unknown plan ${planId}`);
   const urls = checkoutUrls(ctx, returnUrl);
@@ -221,6 +224,15 @@ export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: stri
   if (!plan.perSeat && quantity !== 1) fail(400, "bad_quantity", "This plan is not sold per seat");
   if (await activeSubscription(ctx.db, org.id, plan.product))
     fail(409, "already_subscribed", "Already subscribed to this product. Use the billing portal to change plans.");
+  // The same checkout asked for again while its session can still be paid (double click, a second tab)
+  // gets that session back, so it can't turn into two subscriptions or two trials.
+  // Not once a subscription for the product has appeared since: that session was used (or the plan has changed hands).
+  const [open] = await ctx.db.query<{ detail: any }>(`select a.detail from audit_log a where a.org_id=$1 and a.action='subscription.checkout_started'
+    and a.created_at > now() - make_interval(hours => $2) and a.detail->>'planId'=$3 and (a.detail->>'quantity')::int=$4 and a.detail->>'successUrl'=$5
+    and a.detail ? 'url'
+    and not exists (select 1 from subscriptions s where s.org_id=$1 and s.product=$6 and s.updated_at >= a.created_at)
+    order by a.created_at desc limit 1`, [org.id, CHECKOUT_REUSE_HOURS, plan.id, quantity, urls.successUrl, plan.product]);
+  if (open) return { id: open.detail.sessionId as string, url: open.detail.url as string };
   // One free trial per org and product: an org that has subscribed before (in any state) pays from day one.
   const [before] = plan.trialDays ? await ctx.db.query("select 1 from subscriptions where org_id=$1 and product=$2 limit 1", [org.id, plan.product]) : [];
   const trialDays = before ? undefined : plan.trialDays;
@@ -228,7 +240,8 @@ export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: stri
   const session = await ctx.pay.subscriptionCheckout({
     customerId: cid, orgId: org.id, planId: plan.id, quantity, trialDays, ...urls,
   });
-  await audit(ctx.db, org.id, org.id, "subscription.checkout_started", { planId, quantity, trialDays: trialDays ?? 0 });
+  await audit(ctx.db, org.id, org.id, "subscription.checkout_started",
+    { planId, product: plan.product, quantity, trialDays: trialDays ?? 0, successUrl: urls.successUrl, sessionId: session.id, url: session.url });
   return session;
 }
 
@@ -333,10 +346,10 @@ async function reportOverage(ctx: Ctx, org: Org, event: any, qty: number) {
   }
 }
 
-/** Retries overage events that failed to reach the payment provider. Run on a schedule. */
 /** Stripe accepts meter events up to 35 days old; keep a day's margin. */
 export const METER_EVENT_MAX_AGE_DAYS = 34;
 
+/** Retries overage events that failed to reach the payment provider. Run on a schedule. */
 export async function flushUnreportedUsage(ctx: Ctx) {
   // Events too old for Stripe can never be sent; skipping them keeps them from crowding out ones that can.
   // They are counted as `stale` so an operator can invoice them by hand.
