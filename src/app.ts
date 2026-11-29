@@ -181,7 +181,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
 
   admin.post("/engagements", async (c) => {
     const b = await body(c, z.object({ orgId: z.string(), practice: z.string(), title: z.string().min(1), confidential: z.boolean().optional(),
-      milestones: z.array(z.object({ title: z.string().min(1), amountCents: z.number().int(), dueDays: z.number().int().min(0).max(120).optional() })).min(1) }));
+      milestones: z.array(z.object({ title: z.string().min(1), amountCents: z.number().int(), dueDays: z.number().int().min(0).max(120).optional() })).min(1).max(999) }));
     return c.json(await contracts.createEngagement(ctx, b), 201);
   });
   admin.post("/milestones/:id/invoice", async (c) => c.json(await contracts.invoiceMilestone(ctx, c.req.param("id"))));

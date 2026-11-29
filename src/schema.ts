@@ -278,11 +278,3 @@ create table if not exists cid_links (
   created_at timestamptz not null default now()
 );
 `;
-
-/**
- * Milestones keep the order they were agreed in (they were sorted by title, so "Phase 10" came
- * before "Phase 2"). Existing rows have no position and sort after positioned ones, by title.
- */
-export const MILESTONE_POSITION_SQL = String.raw`
-alter table milestones add column if not exists position integer;
-`;

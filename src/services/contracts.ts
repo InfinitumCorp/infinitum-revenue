@@ -37,18 +37,25 @@ export async function createEngagement(ctx: Ctx, a: {
       [id, org.id, a.practice, a.title, confidential]);
     for (const [i, m] of a.milestones.entries()) {
       if (!Number.isInteger(m.amountCents) || m.amountCents <= 0) fail(400, "bad_amount", "Milestone amountCents must be a positive integer");
-      await db.query("insert into milestones (id, engagement_id, title, amount_cents, due_days, position) values ($1,$2,$3,$4,$5,$6)",
-        [newId("ms"), id, m.title, m.amountCents, m.dueDays ?? 30, i + 1]);
+      await db.query("insert into milestones (id, engagement_id, title, amount_cents, due_days) values ($1,$2,$3,$4,$5)",
+        [milestoneId(i), id, m.title, m.amountCents, m.dueDays ?? 30]);
     }
     await audit(db, org.id, "admin", "engagement.created", { id, practice: a.practice });
     return getEngagement(db, id);
   });
 }
 
+/**
+ * Milestone ids carry their position ("ms_001_…") so milestones list in the order they were agreed,
+ * with no schema change. Older milestones (random ids) list after them, by title as before.
+ */
+const milestoneId = (i: number) => newId(`ms_${String(i + 1).padStart(3, "0")}`);
+
 export async function getEngagement(db: Db, id: string) {
   const [e] = await db.query("select * from engagements where id=$1", [id]);
   if (!e) fail(404, "engagement_not_found", "Engagement not found");
-  e.milestones = await db.query("select * from milestones where engagement_id=$1 order by position nulls last, title", [id]);
+  e.milestones = await db.query(`select * from milestones where engagement_id=$1
+    order by (id ~ '^ms_[0-9]{3}_') desc, case when id ~ '^ms_[0-9]{3}_' then id end, title`, [id]);
   return e;
 }
 
