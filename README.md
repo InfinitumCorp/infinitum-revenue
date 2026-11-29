@@ -123,7 +123,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `GET /v1/engagements` | Client view of engagements and milestones |
 | `POST /v1/licences/verify`, `GET /v1/licences/public-key` | Verify a signed licence (devices can verify offline with the public key) |
 | `POST /v1/webhooks/payments` | Stripe webhook (signature-verified, processed once) |
-| **Admin** | `orgs/:id/approve`, `orgs/:id/verify-defense`, `orgs/:id/usage`, `engagements`, `milestones/:id/invoice`, `orders/:id/invoice-balance`, `orders/:id/fulfil`, `licences` (issue/revoke), `usage/flush`, `reports/revenue` |
+| **Admin** | `GET orgs/:id` (support summary: plan, keys, credits, earnings, recent audit), `orgs/:id/credits` (`promo` or `adjustment`, idempotent on `ref`, never below zero), `orgs/:id/approve`, `orgs/:id/verify-defense`, `orgs/:id/usage`, `engagements`, `milestones/:id/invoice`, `orders/:id/invoice-balance`, `orders/:id/fulfil`, `licences` (issue/revoke), `usage/flush`, `reports/revenue` |
 
 Product backends (SCALVS.ai, Cumulus, etc.) report usage with `POST /v1/admin/orgs/:orgId/usage` using the admin key, and gate
 features with `GET /v1/me/entitlements` (or a 402 from `/usage`).

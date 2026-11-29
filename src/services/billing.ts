@@ -398,3 +398,48 @@ export async function creditHistory(db: Db, orgId: string, a: { limit: number; b
   const page = rows.slice(0, a.limit);
   return { balanceCents: await creditBalance(db, orgId), entries: page, nextBefore: rows.length > a.limit ? page[page.length - 1].id : null };
 }
+
+// ------------------------------------------------------------- operator tools
+
+/**
+ * Operator credit grant or correction. `ref` is the idempotency key: the same (reason, ref) is
+ * applied once. A negative adjustment may not take the balance below zero.
+ */
+export async function adjustCredits(db: Db, orgId: string, a: { deltaCents: number; reason: "promo" | "adjustment"; ref: string; note?: string }) {
+  if (!Number.isInteger(a.deltaCents) || a.deltaCents === 0) fail(400, "bad_amount", "deltaCents must be a non-zero integer");
+  if (a.reason === "promo" && a.deltaCents < 0) fail(400, "bad_amount", "Promotional credit must be positive; use an adjustment to remove credit");
+  await getOrg(db, orgId);
+  return db.tx(async (tx) => {
+    await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`credits:${orgId}`]);
+    const [dupe] = await tx.query("select id, org_id, delta_cents from credit_ledger where reason=$1 and ref=$2", [a.reason, a.ref]);
+    if (dupe) {
+      if (dupe.org_id !== orgId || Number(dupe.delta_cents) !== a.deltaCents) fail(409, "ref_reused", "This ref was already used for a different credit entry");
+      return { id: dupe.id, applied: false, balanceCents: await creditBalance(tx, orgId) };
+    }
+    if (a.deltaCents < 0 && (await creditBalance(tx, orgId)) + a.deltaCents < 0)
+      fail(409, "insufficient_credit", "Adjustment would take the credit balance below zero");
+    const id = newId("cred");
+    await tx.query("insert into credit_ledger (id, org_id, delta_cents, reason, ref) values ($1,$2,$3,$4,$5)", [id, orgId, a.deltaCents, a.reason, a.ref]);
+    await audit(tx, orgId, "admin", "credits.adjusted", { id, deltaCents: a.deltaCents, reason: a.reason, ref: a.ref, note: a.note });
+    return { id, applied: true, balanceCents: await creditBalance(tx, orgId) };
+  });
+}
+
+/** Everything support needs about one org, without secrets. */
+export async function orgSummary(db: Db, orgId: string) {
+  const org = await getOrg(db, orgId);
+  const subscriptions = await db.query(`select id, plan_id, product, status, quantity, current_period_end, cancel_at_period_end, updated_at
+    from subscriptions where org_id=$1 order by updated_at desc`, [orgId]);
+  const [keys] = await db.query<{ live: number; revoked: number }>(`select count(*) filter (where revoked_at is null)::int as live,
+    count(*) filter (where revoked_at is not null)::int as revoked from api_keys where org_id=$1`, [orgId]);
+  const [cid] = await db.query("select 1 from cid_links where org_id=$1", [orgId]);
+  const [earn] = await db.query(`select coalesce(sum(delta_cents) filter (where available_at <= now() or delta_cents < 0),0)::bigint as available,
+      coalesce(sum(delta_cents) filter (where available_at > now() and delta_cents > 0),0)::bigint as pending from earnings_ledger where org_id=$1`, [orgId]);
+  const recentAudit = await db.query("select actor, action, detail, created_at from audit_log where org_id=$1 order by created_at desc limit 20", [orgId]);
+  return {
+    org: { id: org.id, name: org.name, email: org.email, kind: org.kind, providerCustomerId: org.provider_customer_id,
+      approvedProducts: org.approved_products, verifiedDefense: org.verified_defense, cumulusIdLinked: !!cid },
+    subscriptions, apiKeys: keys, creditsCents: await creditBalance(db, orgId),
+    earnings: { availableCents: Number(earn.available), pendingCents: Number(earn.pending) }, recentAudit,
+  };
+}

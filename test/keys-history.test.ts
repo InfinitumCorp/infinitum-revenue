@@ -145,3 +145,34 @@ describe("cron route", () => {
     expect(ok.body).toEqual({ pending: 0, sent: 0 });
   });
 });
+
+describe("operator credit adjustments and org summary", () => {
+  it("grants promo credit once per ref, corrects with adjustments, never below zero, and audits", async () => {
+    const { apiKey, orgId } = await signup("Ada", "individual");
+    const grant = (b: Record<string, unknown>) => call("POST", `/v1/admin/orgs/${orgId}/credits`, ADMIN, b);
+
+    expect((await grant({ deltaCents: 1000, reason: "promo", ref: "launch" })).status).toBe(200);
+    expect((await call("POST", `/v1/admin/orgs/${orgId}/credits`, apiKey, { deltaCents: 1000, reason: "promo", ref: "x" })).status).toBe(401);
+    const again = await grant({ deltaCents: 1000, reason: "promo", ref: "launch" });
+    expect(again.body).toMatchObject({ applied: false, balanceCents: 1000 });
+    expect((await grant({ deltaCents: 500, reason: "promo", ref: "launch" })).body.error.code).toBe("ref_reused");
+    expect((await grant({ deltaCents: -5, reason: "promo", ref: "neg" })).status).toBe(400);
+    expect((await grant({ deltaCents: 0, reason: "adjustment", ref: "zero" })).status).toBe(400);
+    expect((await grant({ deltaCents: -2000, reason: "adjustment", ref: "too-much" })).body.error.code).toBe("insufficient_credit");
+    expect((await grant({ deltaCents: -400, reason: "adjustment", ref: "fix-1", note: "duplicate promo" })).body).toMatchObject({ applied: true, balanceCents: 600 });
+    expect((await call("POST", "/v1/admin/orgs/org_missing/credits", ADMIN, { deltaCents: 1, reason: "promo", ref: "m" })).status).toBe(404);
+
+    // The customer sees it in their history and can spend it.
+    expect((await call("GET", "/v1/credits", apiKey)).body.entries.map((e: any) => e.reason)).toEqual(["adjustment", "promo"]);
+    await call("POST", "/v1/usage", apiKey, { meter: "scalvs_agent_task", quantity: 100, idempotencyKey: "free" });
+    expect((await call("POST", "/v1/usage", apiKey, { meter: "scalvs_agent_task", quantity: 1, idempotencyKey: "paid" })).body.billed_as).toBe("credits");
+
+    const s = (await call("GET", `/v1/admin/orgs/${orgId}`, ADMIN)).body;
+    expect(s.org).toMatchObject({ id: orgId, name: "Ada", kind: "individual", cumulusIdLinked: false });
+    expect(s.apiKeys).toEqual({ live: 1, revoked: 0 });
+    expect(s.creditsCents).toBeLessThan(600);
+    expect(s.recentAudit.map((a: any) => a.action)).toContain("credits.adjusted");
+    expect(JSON.stringify(s)).not.toContain(apiKey);
+    expect((await call("GET", "/v1/admin/orgs/org_missing", ADMIN)).status).toBe(404);
+  });
+});

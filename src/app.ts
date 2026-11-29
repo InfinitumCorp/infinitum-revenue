@@ -169,6 +169,12 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
       where id=$1 returning id, approved_products`, [c.req.param("id"), b.products]);
     return o ? c.json(o) : fail(404, "org_not_found", "Organisation not found");
   });
+  admin.get("/orgs/:id", async (c) => c.json(await billing.orgSummary(db, c.req.param("id"))));
+  admin.post("/orgs/:id/credits", async (c) => {
+    const b = await body(c, z.object({ deltaCents: z.number().int().min(-10_000_000).max(10_000_000), reason: z.enum(["promo", "adjustment"]),
+      ref: z.string().min(1).max(200), note: z.string().max(500).optional() }));
+    return c.json(await billing.adjustCredits(db, c.req.param("id"), b));
+  });
   admin.post("/orgs/:id/verify-defense", async (c) => {
     const [o] = await db.query("update orgs set verified_defense=true where id=$1 and kind='military' returning id, verified_defense", [c.req.param("id")]);
     return o ? c.json(o) : fail(400, "not_military", "Only military organisations can be defense-verified");
