@@ -175,7 +175,7 @@ How Russian clients reach their server: by the residency on their Cumulus ID acc
 | VEIL</> VPN (servers) | `infinitum-product-1/2/3` | live (in the apps after veil-vpn#21) |
 | Cumulus://ID | `cumulus-id-russia` | running 2026-11-12 ([InfinitumCorp/cumulus-id-ru](https://github.com/InfinitumCorp/cumulus-id-ru)): separate issuer `https://ru-id.cumuluscloud.app/realms/cumulus`, zone a, IP 46.21.246.216 (dynamic). live over HTTPS; DNS `A ru-id` (DNS only, Cloudflare) added 2026-11-12, cert to 2027-02-10. Make the IP static before launch |
 | SCALVS.ai (app and ru.scalvs.app) | `scalvs-russia` | created 2026-11-12, zone d, internal 10.130.0.9, no public IP yet (8 GB if the OpenClaw model runs there) |
-| Cumulus://Mail | `cumulus-mail-russia` | created 2026-11-12, zone d, internal 10.130.0.32, no public IP yet |
+| Cumulus://Mail | `cumulus-mail-russia` | created 2026-11-12, zone d, internal 10.130.0.32, no public IP yet; repo [cumulus-mail-ru](https://github.com/InfinitumCorp/cumulus-mail-ru) ready (web `ru.mail.cumuluscloud.app`, addresses `@ru.cumuluscloud.app`, Postfix in, relay out, billing and wallet off). Needs a public IP, port 25 in, DNS and a relay account |
 | Cumulus Vault | `cumulus-vault-russia` | created 2026-11-12, zone a, internal 10.128.0.17, no public IP yet |
 | Cumulus Data Exchange | `cumulus-exchange-russia` | created 2026-11-12, zone e, internal 10.131.0.23, no public IP yet (no Firmament/CDAT ledger until that check clears) |
 | [HRVST] | `hrvst-russia` | to create; repo [hrvst-ru](https://github.com/InfinitumCorp/hrvst-ru) ready, host `ru-hrvst.infinitumcorporation.ai`, signs in at Cumulus ID Russia (client `hrvst` added in infinitum-nexus#310, merged; `ru-id` needs a redeploy to pick it up) |
@@ -242,6 +242,7 @@ Reviews on 2026-11-28 (read-only, at main):
   SPF/DKIM/DMARC, billing turned off (it calls the revenue Worker), and a Russia mail domain matching `ru-id`.
   That code is in infinitum-nexus#318 (`feat/cumulus-mail-node-russia`: Postfix in, SMTP out, billing switch), merged
   2026-11-28. Still needed: the relay account, the mail domain and its DNS records.
+  `MAIL_WALLET=off` (FIRM Wallet off, since Firmament is held for Russia) is infinitum-nexus#351, CI green, not merged.
 - **Cumulus Data Exchange**: `apps/data-exchange` is a 142-line file-store API with no sign-in, and it makes a new
   ledger signer on every start. The real console is InfinitumCorp/cumulus-exchange (Postgres, Keycloak, SeaweedFS).
   Pick the base first, then add Cumulus ID Russia sign-in.
