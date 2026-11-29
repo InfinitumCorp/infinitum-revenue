@@ -1,0 +1,147 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { migrate, pgliteDb, type Db } from "../src/db.js";
+import { FakePayments } from "../src/payments.js";
+import type { Ctx } from "../src/context.js";
+import { MAX_LIVE_KEYS } from "../src/services/keys.js";
+
+const ADMIN = "a".repeat(40);
+const PARTNER = "p".repeat(40);
+let db: Db, ctx: Ctx, app: ReturnType<typeof createApp>, evt = 0;
+
+beforeEach(async () => {
+  db = await pgliteDb();
+  await migrate(db);
+  ctx = { db, pay: new FakePayments(), config: { publicUrl: "https://infinitum.test", returnHosts: ["scalvs.app"], adminApiKey: ADMIN,
+    cidPartnerKey: PARTNER, tokenPayoutsEnabled: false } };
+  app = createApp(ctx);
+});
+
+async function call(method: string, path: string, key?: string, body?: unknown, headers: Record<string, string> = {}) {
+  const res = await app.request(path, {
+    method, headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}), ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json: any; try { json = JSON.parse(text); } catch { json = text; }
+  return { status: res.status, body: json, headers: res.headers };
+}
+const signup = async (name: string, kind = "business") =>
+  (await call("POST", "/v1/signup", undefined, { name, kind })).body as { orgId: string; apiKey: string };
+const webhook = (e: Record<string, unknown>) =>
+  app.request("/v1/webhooks/payments", { method: "POST", headers: { "stripe-signature": "test" }, body: JSON.stringify({ eventId: `evt_${++evt}`, ...e }) });
+
+describe("API keys", () => {
+  it("creates, lists and revokes keys; revoked keys stop working; secrets are never listed", async () => {
+    const { apiKey } = await signup("Ada");
+    const created = await call("POST", "/v1/me/api-keys", apiKey, { role: "member" });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ role: "member" });
+    expect(created.body.apiKey).toMatch(/^ik_/);
+    expect((await call("GET", "/v1/me/entitlements", created.body.apiKey)).status).toBe(200);
+
+    const list = await call("GET", "/v1/me/api-keys", apiKey);
+    expect(list.body.keys).toHaveLength(2);
+    expect(list.body.keys.filter((k: any) => k.current)).toHaveLength(1);
+    expect(JSON.stringify(list.body)).not.toContain(created.body.apiKey);
+    expect(JSON.stringify(list.body)).not.toContain("hash");
+
+    const rev = await call("DELETE", `/v1/me/api-keys/${created.body.id}`, apiKey);
+    expect(rev.body).toEqual({ id: created.body.id, revoked: true, alreadyRevoked: false });
+    expect((await call("GET", "/v1/me/entitlements", created.body.apiKey)).status).toBe(401);
+    expect((await call("DELETE", `/v1/me/api-keys/${created.body.id}`, apiKey)).body.alreadyRevoked).toBe(true);
+    const audit = await db.query("select action from audit_log where action like 'api_key.%' order by created_at");
+    expect(audit.map((r) => r.action)).toEqual(["api_key.created", "api_key.revoked"]);
+  });
+
+  it("defaults new keys to member, and member keys cannot manage keys", async () => {
+    const { apiKey } = await signup("Ada");
+    const member = (await call("POST", "/v1/me/api-keys", apiKey, {})).body;
+    expect(member.role).toBe("member");
+    expect((await call("GET", "/v1/me/api-keys", member.apiKey)).status).toBe(403);
+    expect((await call("POST", "/v1/me/api-keys", member.apiKey, { role: "admin" })).body.error.code).toBe("admin_key_required");
+    expect((await call("DELETE", `/v1/me/api-keys/${member.id}`, member.apiKey)).status).toBe(403);
+  });
+
+  it("refuses to revoke the last admin key, but allows rotation", async () => {
+    const { apiKey } = await signup("Ada");
+    const self = (await call("GET", "/v1/me/api-keys", apiKey)).body.keys[0];
+    const last = await call("DELETE", `/v1/me/api-keys/${self.id}`, apiKey);
+    expect(last.status).toBe(409);
+    expect(last.body.error.code).toBe("last_admin_key");
+
+    const next = (await call("POST", "/v1/me/api-keys", apiKey, { role: "admin" })).body;
+    expect((await call("DELETE", `/v1/me/api-keys/${self.id}`, next.apiKey)).status).toBe(200);
+    expect((await call("GET", "/v1/me/entitlements", apiKey)).status).toBe(401);
+    expect((await call("GET", "/v1/me/entitlements", next.apiKey)).status).toBe(200);
+  });
+
+  it("lets a Cumulus ID org (via the billing hub) revoke every key, since it can still sign in", async () => {
+    const hub = { "x-cumulus-id": "user-42" };
+    const k = await call("POST", "/v1/me/api-keys", PARTNER, { role: "admin" }, hub);
+    expect(k.status).toBe(201);
+    expect((await call("DELETE", `/v1/me/api-keys/${k.body.id}`, PARTNER, undefined, hub)).status).toBe(200);
+  });
+
+  it("does not let one org touch another org's keys, and caps live keys", async () => {
+    const a = await signup("A"), b = await signup("B");
+    const bKey = (await call("GET", "/v1/me/api-keys", b.apiKey)).body.keys[0];
+    expect((await call("DELETE", `/v1/me/api-keys/${bKey.id}`, a.apiKey)).status).toBe(404);
+    for (let i = 1; i < MAX_LIVE_KEYS; i++) expect((await call("POST", "/v1/me/api-keys", a.apiKey, {})).status).toBe(201);
+    expect((await call("POST", "/v1/me/api-keys", a.apiKey, {})).body.error.code).toBe("too_many_keys");
+  });
+});
+
+describe("usage and credit history", () => {
+  it("pages usage newest first and filters by meter, scoped to the org", async () => {
+    const { apiKey } = await signup("Ada", "individual");
+    const other = await signup("Other", "individual");
+    for (let i = 1; i <= 5; i++) await call("POST", "/v1/usage", apiKey, { meter: "scalvs_agent_task", quantity: i, idempotencyKey: `u${i}` });
+    await call("POST", "/v1/usage", other.apiKey, { meter: "scalvs_agent_task", quantity: 1, idempotencyKey: "x" });
+
+    const p1 = (await call("GET", "/v1/usage?limit=2", apiKey)).body;
+    expect(p1.events.map((e: any) => e.idempotency_key)).toEqual(["u5", "u4"]);
+    expect(p1.events[0]).toMatchObject({ meter: "scalvs_agent_task", quantity: 5, billed_as: "included", cost_cents: 0 });
+    const p2 = (await call("GET", `/v1/usage?limit=2&before=${p1.nextBefore}`, apiKey)).body;
+    expect(p2.events.map((e: any) => e.idempotency_key)).toEqual(["u3", "u2"]);
+    const p3 = (await call("GET", `/v1/usage?limit=2&before=${p2.nextBefore}`, apiKey)).body;
+    expect(p3.events.map((e: any) => e.idempotency_key)).toEqual(["u1"]);
+    expect(p3.nextBefore).toBeNull();
+
+    expect((await call("GET", "/v1/usage?meter=cndctr_execution_credit", apiKey)).body.events).toEqual([]);
+    expect((await call("GET", "/v1/usage?limit=0", apiKey)).status).toBe(400);
+    // Another org's cursor can't be used to read across orgs.
+    expect((await call("GET", `/v1/usage?before=${p1.nextBefore}`, other.apiKey)).body.events).toEqual([]);
+  });
+
+  it("shows the credit balance with top-ups and usage draws", async () => {
+    const { apiKey, orgId } = await signup("Ada", "individual");
+    expect((await call("GET", "/v1/credits", apiKey)).body).toEqual({ balanceCents: 0, entries: [], nextBefore: null });
+    const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_25" });
+    await webhook({ kind: "checkout.completed", sessionId: co.body.id, purpose: "credits", ref: "credits_25", orgId, amountCents: 2500 });
+    await call("POST", "/v1/usage", apiKey, { meter: "scalvs_agent_task", quantity: 100, idempotencyKey: "free" });
+    expect((await call("POST", "/v1/usage", apiKey, { meter: "scalvs_agent_task", quantity: 10, idempotencyKey: "paid" })).body.billed_as).toBe("credits");
+
+    const h = (await call("GET", "/v1/credits", apiKey)).body;
+    expect(h.entries.map((e: any) => e.reason)).toEqual(["usage", "topup"]);
+    expect(h.entries[0].delta_cents).toBeLessThan(0);
+    expect(h.balanceCents).toBe(h.entries.reduce((s: number, e: any) => s + e.delta_cents, 0));
+  });
+});
+
+describe("cron route", () => {
+  const prev = process.env.CRON_SECRET;
+  afterEach(() => { if (prev === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = prev; });
+
+  it("needs the exact cron secret, and is closed when none is set", async () => {
+    delete process.env.CRON_SECRET;
+    expect((await call("GET", "/cron/flush-usage")).status).toBe(401);
+    expect((await call("GET", "/cron/flush-usage", "")).status).toBe(401);
+    process.env.CRON_SECRET = "short-secret";
+    expect((await call("GET", "/cron/flush-usage", "short-secreT")).status).toBe(401);
+    expect((await call("GET", "/cron/flush-usage", "short")).status).toBe(401);
+    const ok = await call("GET", "/cron/flush-usage", "short-secret");
+    expect(ok.status).toBe(200);
+    expect(ok.body).toEqual({ pending: 0, sent: 0 });
+  });
+});

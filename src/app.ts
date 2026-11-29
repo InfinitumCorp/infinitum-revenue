@@ -14,10 +14,11 @@ import { handlePaymentEvent } from "./services/webhooks.js";
 import { revenueReport } from "./services/reports.js";
 import { conjureRoutesFromEnv, type ConjureRouteHandler } from "./conjure/conjure.mjs";
 import * as drop from "./services/drop.js";
+import * as keys from "./services/keys.js";
 import { geoMiddleware } from "./geo/hook.js";
 import { looksLikeJwt } from "./cid.js";
 
-type Env = { Variables: { org: billing.Org } };
+type Env = { Variables: { org: billing.Org; auth: keys.Auth } };
 
 const kind = z.enum(["individual", "business", "government", "military"]);
 const product = z.enum(PRODUCTS);
@@ -55,17 +56,20 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
 
   const requireOrg = async (c: Context<Env>, next: Next) => {
     const token = bearer(c);
-    let org = await billing.orgForApiKey(db, token);
+    const byKey = await billing.apiKeyAuth(db, token);
+    let org = byKey?.org ?? null;
+    let auth: keys.Auth | null = byKey ? { via: "api_key", keyId: byKey.keyId, role: byKey.role } : null;
     // The billing hub, acting for one Cumulus ID (server to server, partner key).
     const sub = org ? null : partnerCid(c, token);
-    if (sub) org = await billing.orgForCid(ctx, { sub });
+    if (sub) { org = await billing.orgForCid(ctx, { sub }); auth = { via: "partner" }; }
     // Product apps may send the signed-in user's Cumulus ID access token instead of an org API key.
     if (!org && ctx.cid && looksLikeJwt(token)) {
       const claims = await ctx.cid(token).catch((e) => { console.error(e); return null; });
-      if (claims) org = await billing.orgForCid(ctx, claims);
+      if (claims) { org = await billing.orgForCid(ctx, claims); auth = { via: "cumulus_id" }; }
     }
-    if (!org) fail(401, "unauthorized", "Valid API key or Cumulus ID token required");
+    if (!org || !auth) fail(401, "unauthorized", "Valid API key or Cumulus ID token required");
     c.set("org", org!);
+    c.set("auth", auth!);
     await next();
   };
 
@@ -82,7 +86,7 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
   // Only allow-listed https origins get CORS; admin and webhook routes never do.
   const productCors = cors({
     origin: (origin) => (billing.isAllowedOrigin(ctx, origin) ? origin : null),
-    allowHeaders: ["authorization", "content-type", "x-recaptcha-token"], allowMethods: ["GET", "POST", "OPTIONS"], maxAge: 600,
+    allowHeaders: ["authorization", "content-type", "x-recaptcha-token"], allowMethods: ["GET", "POST", "DELETE", "OPTIONS"], maxAge: 600,
   });
   app.use("/v1/*", async (c, next) => {
     const p = c.req.path;
@@ -220,6 +224,14 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json(await billing.linkOrgToCid(db, c.get("org"), sub!));
   });
 
+  // API keys: admin keys or the account owner (Cumulus ID) manage them; secrets are shown once, on creation.
+  v1.get("/me/api-keys", async (c) => c.json(await keys.listKeys(db, c.get("org"), c.get("auth"))));
+  v1.post("/me/api-keys", async (c) => {
+    const b = await body(c, z.object({ role: z.enum(["admin", "member"]).default("member") }));
+    return c.json(await keys.createKey(db, c.get("org"), c.get("auth"), b.role), 201);
+  });
+  v1.delete("/me/api-keys/:id", async (c) => c.json(await keys.revokeKey(db, c.get("org"), c.get("auth"), c.req.param("id"))));
+
   v1.post("/me/org", async (c) => {
     const b = await body(c, z.object({ name: z.string().min(1).max(200).optional(), kind: z.enum(["individual", "business"]).optional() }));
     const o = await billing.updateOwnOrg(db, c.get("org"), b);
@@ -242,6 +254,13 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
 
   const usageBody = z.object({ meter: z.string(), quantity: z.number().positive(), idempotencyKey: z.string().min(1).max(200) });
   v1.post("/usage", async (c) => c.json(await billing.recordUsage(ctx, c.get("org"), await body(c, usageBody))));
+
+  const pageQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50), before: z.string().max(64).optional() });
+  v1.get("/usage", async (c) => {
+    const q = pageQuery.extend({ meter: z.string().max(100).optional() }).parse(c.req.query());
+    return c.json(await billing.usageHistory(db, c.get("org").id, q));
+  });
+  v1.get("/credits", async (c) => c.json(await billing.creditHistory(db, c.get("org").id, pageQuery.parse(c.req.query()))));
 
   v1.post("/credits/checkout", async (c) => {
     const b = await body(c, z.object({ packId: z.string(), returnUrl: z.string().max(2000).optional() }));
@@ -310,7 +329,9 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   // Manual / external trigger with `Authorization: Bearer $CRON_SECRET`. On
   // Cloudflare the Worker's cron trigger calls the same flush directly.
   app.get("/cron/flush-usage", async (c) => {
-    if (!process.env.CRON_SECRET || bearer(c) !== process.env.CRON_SECRET) fail(401, "unauthorized", "Cron secret required");
+    const secret = process.env.CRON_SECRET ?? "";
+    const a = Buffer.from(bearer(c)), b = Buffer.from(secret);
+    if (!secret || a.length !== b.length || !timingSafeEqual(a, b)) fail(401, "unauthorized", "Cron secret required");
     return c.json(await billing.flushUnreportedUsage(ctx));
   });
 

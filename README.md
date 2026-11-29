@@ -12,7 +12,7 @@ See [MONETIZATION.md](MONETIZATION.md) for the strategy behind it.
 
 ```bash
 npm install
-npm test          # 13 end-to-end API tests on embedded Postgres + fake payments
+npm test          # end-to-end API tests on embedded Postgres + fake payments, and Stripe adapter tests against a fake Stripe API
 npm run dev       # http://localhost:8787, data in ./.data, fake payments
 ```
 
@@ -99,11 +99,14 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `GET /v1/drop` | Genesis Drop (public): dates, tiers with spots taken, tokens, total registered |
 | `POST /v1/drop/registrations` | Public. Register a Solana address (`wallet`, `picks`) → early-viewer number and tier; re-registering keeps the number. 5 new wallets per IP per day; closes at the snapshot |
 | `GET /v1/drop/wallets/:wallet` | Public. A registered wallet's number, tier and picks |
+| `GET /v1/me/api-keys`, `POST /v1/me/api-keys`, `DELETE /v1/me/api-keys/:id` | List, create (`role`: `member` by default, or `admin`) and revoke API keys. Admin keys or the Cumulus ID owner only; the secret is returned once, on creation. The last admin key can't be revoked unless the org signs in with a Cumulus ID. At most 25 live keys |
 | `POST /v1/me/org` | Rename the org or switch it between `individual` and `business` (needed for business-only plans) |
 | `GET /v1/me/entitlements` | Plan, features, allowance used per product, credit balance |
 | `POST /v1/subscriptions/checkout` | Checkout URL for a plan (`planId`, `quantity` for seats) |
 | `POST /v1/billing/portal` | Stripe customer portal (upgrade, cancel, payment method) |
 | `POST /v1/usage` | Record usage (`meter`, `quantity`, `idempotencyKey`) → included / overage / credits, or 402 |
+| `GET /v1/usage` | Usage events, newest first (`meter`, `limit` up to 200, `before` = the `nextBefore` of the previous page) |
+| `GET /v1/credits` | Credit balance and ledger (top-ups, usage draws, refund claw-backs), paged like `/v1/usage` |
 | `POST /v1/credits/checkout` | Buy a prepaid credit pack |
 | `POST /v1/orders`, `GET /v1/orders` | Hardware order (full payment or deposit) |
 | `POST /v1/consents`, `DELETE /v1/consents/:product` | Grant / withdraw data-licensing consent |
@@ -128,4 +131,5 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 - Cancelling a mission refunds the unspent budget automatically; if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
 - Token settlement (on-chain payouts via FIRM Wallet) is not implemented; token payouts stay `pending`.
 - No end-user UI; this is the API the site and products call.
-- Not yet run against live Stripe; the Stripe adapter is typechecked, but only the fake provider is exercised by tests.
+- Not yet run against live Stripe. The Stripe adapter is tested against a fake Stripe HTTP API (request shapes, idempotency keys, real webhook signatures and event mapping), not against Stripe itself.
+- Member API keys can't manage keys, but otherwise have the same access as admin keys.

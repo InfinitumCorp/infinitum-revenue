@@ -20,18 +20,34 @@ export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kin
       const [code] = await db.query("select code, owner_org_id from referral_codes where code=$1", [a.referralCode]);
       if (code) await db.query("insert into referral_attributions (org_id, code) values ($1,$2)", [id, code.code]);
     }
-    const apiKey = `ik_${randomBytes(24).toString("base64url")}`;
-    await db.query("insert into api_keys (id, org_id, key_hash, role) values ($1,$2,$3,'admin')", [newId("key"), id, hashKey(apiKey)]);
+    const { apiKey, keyHash } = newApiKey();
+    await db.query("insert into api_keys (id, org_id, key_hash, role) values ($1,$2,$3,'admin')", [newId("key"), id, keyHash]);
     await audit(db, id, "system", "org.created", { kind: a.kind });
     return { orgId: id, apiKey };
   });
 }
 
 export async function orgForApiKey(db: Db, key: string): Promise<Org | null> {
-  const [row] = await db.query<Org>(
-    `select o.* from api_keys k join orgs o on o.id=k.org_id where k.key_hash=$1 and k.revoked_at is null`, [hashKey(key)]);
-  return row ?? null;
+  return (await apiKeyAuth(db, key))?.org ?? null;
 }
+
+export type KeyRole = "admin" | "member";
+
+/** The org and the key that authenticated, for a live (unrevoked) API key. */
+export async function apiKeyAuth(db: Db, key: string): Promise<{ org: Org; keyId: string; role: KeyRole } | null> {
+  if (!key) return null;
+  const [row] = await db.query<Org & { key_id: string; key_role: KeyRole }>(
+    `select o.*, k.id as key_id, k.role as key_role from api_keys k join orgs o on o.id=k.org_id
+     where k.key_hash=$1 and k.revoked_at is null`, [hashKey(key)]);
+  if (!row) return null;
+  const { key_id, key_role, ...org } = row;
+  return { org: org as Org, keyId: key_id, role: key_role };
+}
+
+export const newApiKey = () => {
+  const apiKey = `ik_${randomBytes(24).toString("base64url")}`;
+  return { apiKey, keyHash: hashKey(apiKey) };
+};
 
 /**
  * The billing org for a Cumulus ID user, created on first use as an individual org.
@@ -352,3 +368,33 @@ export async function applyCreditTopup(db: Db, orgId: string, packId: string, se
 
 export const publicPlans = () => PLANS.map(({ id, product, name, channel, priceCents, interval, perSeat, included, overage, features, bundle, trialDays, allowedKinds }) =>
   ({ id, product, name, channel, priceCents, interval, perSeat: !!perSeat, included: included ?? {}, overage: !!overage, features: features ?? [], bundle: bundle ?? [], trialDays, allowedKinds }));
+
+// ------------------------------------------------------------- history (customer read-only)
+
+/**
+ * The org's usage events, newest first. Pass the last `id` of a page as `before` for the next page.
+ * `meter` narrows to one meter.
+ */
+export async function usageHistory(db: Db, orgId: string, a: { meter?: string; limit: number; before?: string }) {
+  const rows = await db.query(
+    `select id, meter, quantity::float8 as quantity, billed_as, cost_cents::float8 as cost_cents, idempotency_key, occurred_at, reported_at
+     from usage_events u
+     where org_id=$1 and ($2::text is null or meter=$2)
+       and ($3::text is null or (occurred_at, id) < (select occurred_at, id from usage_events where id=$3 and org_id=$1))
+     order by occurred_at desc, id desc limit $4`,
+    [orgId, a.meter ?? null, a.before ?? null, a.limit + 1]);
+  const page = rows.slice(0, a.limit);
+  return { events: page, nextBefore: rows.length > a.limit ? page[page.length - 1].id : null };
+}
+
+/** Credit balance and ledger entries (top-ups, usage draws, refund claw-backs), newest first. */
+export async function creditHistory(db: Db, orgId: string, a: { limit: number; before?: string }) {
+  const rows = await db.query(
+    `select id, delta_cents::float8 as delta_cents, reason, ref, created_at from credit_ledger
+     where org_id=$1
+       and ($2::text is null or (created_at, id) < (select created_at, id from credit_ledger where id=$2 and org_id=$1))
+     order by created_at desc, id desc limit $3`,
+    [orgId, a.before ?? null, a.limit + 1]);
+  const page = rows.slice(0, a.limit);
+  return { balanceCents: await creditBalance(db, orgId), entries: page, nextBefore: rows.length > a.limit ? page[page.length - 1].id : null };
+}
