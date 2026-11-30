@@ -153,8 +153,18 @@ export async function createMission(ctx: Ctx, buyer: Org, a: {
   return { missionId: id, budgetCents: budget, feeCents: fee, checkoutUrl: session.url };
 }
 
-export const fundMission = (db: Db, missionId: string) =>
-  db.query("update missions set status='open' where id=$1 and status='pending_funding'", [missionId]);
+/** Opens a funded mission. "cancelled" when the buyer cancelled it before paying: the caller refunds them. */
+export async function fundMission(db: Db, missionId: string): Promise<"funded" | "cancelled" | "none"> {
+  const [m] = await db.query(`update missions n set status = case when o.status='pending_funding' then 'open' else o.status end
+    from missions o where n.id=o.id and n.id=$1 returning o.status as previous`, [missionId]);
+  if (!m) return "none";
+  if (m.previous === "pending_funding") return "funded";
+  if (m.previous === "cancelled") {
+    await audit(db, null, "payments", "mission.paid_after_cancel", { missionId });
+    return "cancelled";
+  }
+  return "none";
+}
 
 export const openMissions = (db: Db, product: string) =>
   db.query(`select id, product, title, brief, permitted_use, reward_cents, slots, slots_filled from missions

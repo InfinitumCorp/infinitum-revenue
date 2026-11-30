@@ -127,7 +127,7 @@ describe("the org's own marketplace records", () => {
 
     const paid = await (await webhook({ kind: "checkout.completed", sessionId: "cs_wd", paymentIntentId: "pi_wd", purpose: "licence",
       ref: lic.licenceId, orgId: buyer.orgId, amountCents: 10000 })).json() as any;
-    expect(paid.refundWithdrawn).toMatchObject({ licenceId: lic.licenceId, paymentIntentId: "pi_wd", amountCents: 10000, refundId: expect.stringMatching(/^re_/) });
+    expect(paid.refunded).toMatchObject({ reason: "asset_withdrawn", ref: lic.licenceId, paymentIntentId: "pi_wd", amountCents: 10000, refundId: expect.stringMatching(/^re_/) });
     expect((await call("GET", "/v1/me/licences", buyer.apiKey)).body[0].status).toBe("refunded");
     expect((await call("GET", "/v1/earnings", seller.apiKey)).body).toEqual({ availableCents: 0, pendingCents: 0 });
 
@@ -137,6 +137,18 @@ describe("the org's own marketplace records", () => {
     // A redelivered checkout event doesn't refund again.
     const again = await (await webhook({ eventId: "evt_dupe_wd", kind: "checkout.completed", sessionId: "cs_wd", paymentIntentId: "pi_wd", purpose: "licence",
       ref: lic.licenceId, orgId: buyer.orgId, amountCents: 10000 })).json() as any;
-    expect(again.refundWithdrawn).toBeUndefined();
+    expect(again.refunded).toBeUndefined();
+  });
+
+  it("refunds a mission paid for after the buyer cancelled it", async () => {
+    const buyer = await signup("Changed Plans");
+    const m = (await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "T", brief: "B",
+      permittedUse: "accessibility_mapping", rewardCents: 1000, slots: 2 })).body;
+    expect((await call("POST", `/v1/missions/${m.missionId}/cancel`, buyer.apiKey)).body).toMatchObject({ refundDueCents: 0, refundIssued: true });
+    const paid = await (await webhook({ kind: "checkout.completed", sessionId: "cs_mc", paymentIntentId: "pi_mc", purpose: "mission",
+      ref: m.missionId, orgId: buyer.orgId, amountCents: 2400 })).json() as any;
+    expect(paid.refunded).toMatchObject({ reason: "mission_cancelled", ref: m.missionId, amountCents: 2400, refundId: expect.stringMatching(/^re_/) });
+    expect((await call("GET", "/v1/missions", buyer.apiKey)).body[0].status).toBe("cancelled");
+    expect((await call("GET", "/v1/marketplace/hrvst/missions", buyer.apiKey)).body).toEqual([]);
   });
 });

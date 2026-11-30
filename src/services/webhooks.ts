@@ -7,21 +7,22 @@ import { activateLicence, fundMission } from "./marketplace.js";
 import { applyReferralCommission, markMilestonePaid, reverseReferralCommission } from "./contracts.js";
 import { applyInvoiceRefund, applyRefund, recordPayment } from "./refunds.js";
 
+/** A payment that bought nothing (the thing was withdrawn or cancelled first) and goes straight back. */
+interface RefundDue { reason: "asset_withdrawn" | "mission_cancelled"; ref: string; paymentIntentId: string; amountCents: number }
+
 export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
-  const result = await processEvent(ctx, e);
+  const { refundDue, ...result } = await processEvent(ctx, e);
+  if (!refundDue) return result;
   // Money goes back only after the event is recorded, and keyed, so a redelivery can't refund twice.
-  if ("refundWithdrawn" in result && result.refundWithdrawn) {
-    const r = result.refundWithdrawn;
-    try {
-      const refund = await ctx.pay.refund({ paymentIntentId: r.paymentIntentId, amountCents: r.amountCents, idempotencyKey: `licence_withdrawn_${r.licenceId}` });
-      return { ...result, refundWithdrawn: { ...r, refundId: refund.id } };
-    } catch (err) {
-      console.error("refund for withdrawn asset failed; issue it by hand", r.licenceId, err);
-      await audit(ctx.db, null, "payments", "licence.refund_failed", r).catch(() => {});
-      return { ...result, refundWithdrawn: { ...r, refundId: null } };
-    }
+  const r = refundDue as RefundDue;
+  try {
+    const refund = await ctx.pay.refund({ paymentIntentId: r.paymentIntentId, amountCents: r.amountCents, idempotencyKey: `unbought_${r.ref}` });
+    return { ...result, refunded: { ...r, refundId: refund.id } };
+  } catch (err) {
+    console.error("automatic refund failed; issue it by hand", r.ref, err);
+    await audit(ctx.db, null, "payments", "refund.automatic_failed", r).catch(() => {});
+    return { ...result, refunded: { ...r, refundId: null } };
   }
-  return result;
 }
 
 function processEvent(ctx: Ctx, e: PaymentEvent): Promise<Record<string, any>> {
@@ -37,16 +38,18 @@ function processEvent(ctx: Ctx, e: PaymentEvent): Promise<Record<string, any>> {
         await recordPayment(db, e);
         if (e.purpose === "credits") await applyCreditTopup(db, e.orgId, e.ref, e.sessionId);
         else if (e.purpose === "order") await markOrderCheckoutPaid(db, e.ref);
-        else if (e.purpose === "licence") {
-          if ((await activateLicence(db, e.ref)) === "withdrawn") {
+        else if (e.purpose === "licence" || e.purpose === "mission") {
+          const outcome = e.purpose === "licence" ? await activateLicence(db, e.ref) : await fundMission(db, e.ref);
+          if (outcome === "withdrawn" || outcome === "cancelled") {
+            const reason = outcome === "withdrawn" ? "asset_withdrawn" : "mission_cancelled";
             if (!e.paymentIntentId) {
-              await audit(db, e.orgId, "payments", "licence.refund_failed", { licenceId: e.ref, reason: "no payment intent" });
-              return { duplicate: false, refundWithdrawn: null, licenceWithdrawn: e.ref };
+              await audit(db, e.orgId, "payments", "refund.automatic_failed", { reason, ref: e.ref, detail: "no payment intent" });
+              return { duplicate: false };
             }
-            return { duplicate: false, refundWithdrawn: { licenceId: e.ref, paymentIntentId: e.paymentIntentId, amountCents: e.amountCents } };
+            const refundDue: RefundDue = { reason, ref: e.ref, paymentIntentId: e.paymentIntentId, amountCents: e.amountCents };
+            return { duplicate: false, refundDue };
           }
         }
-        else if (e.purpose === "mission") await fundMission(db, e.ref);
         break;
       case "checkout.expired": {
         // Only the session that was abandoned: a newer checkout for the same thing is left alone.
