@@ -115,4 +115,28 @@ describe("the org's own marketplace records", () => {
     expect((await call("GET", "/v1/missions", buyer.apiKey)).body[0]).toMatchObject({ slots_filled: 0, status: "open" });
     expect((await call("POST", `/v1/submissions/${sub.id}/review`, buyer.apiKey, { accept: false })).body.status).toBe("rejected");
   });
+
+  it("refunds a licence paid for after the contributor withdrew consent, and credits nothing", async () => {
+    const seller = await signup("Withdrawer", "individual");
+    const buyer = await signup("Late Payer");
+    await call("POST", "/v1/consents", seller.apiKey, { product: "hrvst" });
+    const a = (await call("POST", "/v1/marketplace/assets", seller.apiKey, { product: "hrvst", title: "Aisles",
+      permittedUses: ["retail_analytics"], priceCents: 10000, contentHash: hash("7") })).body;
+    const lic = (await call("POST", `/v1/marketplace/assets/${a.id}/licence`, buyer.apiKey, { use: "retail_analytics" })).body;
+    await call("DELETE", "/v1/consents/hrvst", seller.apiKey); // while the buyer is on the Checkout page
+
+    const paid = await (await webhook({ kind: "checkout.completed", sessionId: "cs_wd", paymentIntentId: "pi_wd", purpose: "licence",
+      ref: lic.licenceId, orgId: buyer.orgId, amountCents: 10000 })).json() as any;
+    expect(paid.refundWithdrawn).toMatchObject({ licenceId: lic.licenceId, paymentIntentId: "pi_wd", amountCents: 10000, refundId: expect.stringMatching(/^re_/) });
+    expect((await call("GET", "/v1/me/licences", buyer.apiKey)).body[0].status).toBe("refunded");
+    expect((await call("GET", "/v1/earnings", seller.apiKey)).body).toEqual({ availableCents: 0, pendingCents: 0 });
+
+    // Stripe's charge.refunded for that refund comes back: nothing to take from the contributor.
+    await webhook({ kind: "charge.refunded", paymentIntentId: "pi_wd", amountCents: 10000 });
+    expect((await call("GET", "/v1/earnings", seller.apiKey)).body).toEqual({ availableCents: 0, pendingCents: 0 });
+    // A redelivered checkout event doesn't refund again.
+    const again = await (await webhook({ eventId: "evt_dupe_wd", kind: "checkout.completed", sessionId: "cs_wd", paymentIntentId: "pi_wd", purpose: "licence",
+      ref: lic.licenceId, orgId: buyer.orgId, amountCents: 10000 })).json() as any;
+    expect(again.refundWithdrawn).toBeUndefined();
+  });
 });

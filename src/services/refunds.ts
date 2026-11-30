@@ -50,7 +50,9 @@ export async function applyRefund(db: Db, a: { paymentIntentId: string; cumulati
     case "licence": {
       const [l] = await db.query(`select l.*, d.contributor_org_id from asset_licences l join data_assets d on d.id=l.asset_id where l.id=$1`, [p.ref]);
       if (!l) break;
-      const reverse = Math.floor(Number(l.contributor_cents) * share);
+      // Only take back what was credited: a licence refunded because the asset was withdrawn mid-payment never was.
+      const [credited] = await db.query("select 1 from earnings_ledger where source='licence' and ref=$1", [l.id]);
+      const reverse = credited ? Math.floor(Number(l.contributor_cents) * share) : 0;
       if (reverse > 0)
         await db.query(`insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)
           on conflict (source, ref) do nothing`, [newId("ern"), l.contributor_org_id, -reverse, ref]);

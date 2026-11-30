@@ -105,12 +105,26 @@ export async function buyLicence(ctx: Ctx, buyer: Org, assetId: string, permitte
   return { licenceId: id, checkoutUrl: session.url, grossCents: gross };
 }
 
-export async function activateLicence(db: Db, licenceId: string) {
+/**
+ * Activates a paid licence and credits the contributor. If the contributor withdrew consent or
+ * delisted the asset while the buyer was paying, the licence is not activated and nothing is
+ * credited: returns "withdrawn" so the caller refunds the buyer.
+ */
+export async function activateLicence(db: Db, licenceId: string): Promise<"activated" | "withdrawn" | "none"> {
+  const [p] = await db.query(`select l.id, exists (select 1 from data_assets a where a.id=l.asset_id and ${LIVE_ASSET}) as live
+    from asset_licences l where l.id=$1 and l.status='pending_payment' for update of l`, [licenceId]);
+  if (!p) return "none";
+  if (!p.live) {
+    await db.query("update asset_licences set status='refunded' where id=$1", [licenceId]);
+    await audit(db, null, "payments", "licence.asset_withdrawn", { licenceId });
+    return "withdrawn";
+  }
   const [l] = await db.query(`update asset_licences set status='active' where id=$1 and status='pending_payment'
     returning *, (select contributor_org_id from data_assets where id=asset_id) as contributor, (select product from data_assets where id=asset_id) as product`, [licenceId]);
-  if (!l) return;
+  if (!l) return "none";
   const hold = getMarketplace(l.product)!.holdDays;
   await credit(db, l.contributor, Number(l.contributor_cents), "licence", l.id, hold);
+  return "activated";
 }
 
 // ------------------------------------------------------------- missions (buyer-funded bounties)

@@ -1,5 +1,5 @@
 /** Single entry point for payment-provider events. Every event is processed at most once. */
-import type { Ctx } from "../context.js";
+import { audit, type Ctx } from "../context.js";
 import type { PaymentEvent } from "../payments.js";
 import { applyCreditTopup, markOverageInvoicePaid, upsertSubscription } from "./billing.js";
 import { markOrderBalancePaid, markOrderCheckoutPaid } from "./commerce.js";
@@ -8,6 +8,23 @@ import { applyReferralCommission, markMilestonePaid, reverseReferralCommission }
 import { applyInvoiceRefund, applyRefund, recordPayment } from "./refunds.js";
 
 export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
+  const result = await processEvent(ctx, e);
+  // Money goes back only after the event is recorded, and keyed, so a redelivery can't refund twice.
+  if ("refundWithdrawn" in result && result.refundWithdrawn) {
+    const r = result.refundWithdrawn;
+    try {
+      const refund = await ctx.pay.refund({ paymentIntentId: r.paymentIntentId, amountCents: r.amountCents, idempotencyKey: `licence_withdrawn_${r.licenceId}` });
+      return { ...result, refundWithdrawn: { ...r, refundId: refund.id } };
+    } catch (err) {
+      console.error("refund for withdrawn asset failed; issue it by hand", r.licenceId, err);
+      await audit(ctx.db, null, "payments", "licence.refund_failed", r).catch(() => {});
+      return { ...result, refundWithdrawn: { ...r, refundId: null } };
+    }
+  }
+  return result;
+}
+
+function processEvent(ctx: Ctx, e: PaymentEvent): Promise<Record<string, any>> {
   return ctx.db.tx(async (db) => {
     const [fresh] = await db.query("insert into webhook_events (id, type) values ($1,$2) on conflict do nothing returning id", [e.eventId, e.kind]);
     if (!fresh) return { duplicate: true };
@@ -20,7 +37,15 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
         await recordPayment(db, e);
         if (e.purpose === "credits") await applyCreditTopup(db, e.orgId, e.ref, e.sessionId);
         else if (e.purpose === "order") await markOrderCheckoutPaid(db, e.ref);
-        else if (e.purpose === "licence") await activateLicence(db, e.ref);
+        else if (e.purpose === "licence") {
+          if ((await activateLicence(db, e.ref)) === "withdrawn") {
+            if (!e.paymentIntentId) {
+              await audit(db, e.orgId, "payments", "licence.refund_failed", { licenceId: e.ref, reason: "no payment intent" });
+              return { duplicate: false, refundWithdrawn: null, licenceWithdrawn: e.ref };
+            }
+            return { duplicate: false, refundWithdrawn: { licenceId: e.ref, paymentIntentId: e.paymentIntentId, amountCents: e.amountCents } };
+          }
+        }
         else if (e.purpose === "mission") await fundMission(db, e.ref);
         break;
       case "checkout.expired": {
