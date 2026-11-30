@@ -117,7 +117,8 @@ export async function activateLicence(db: Db, licenceId: string): Promise<"activ
     from asset_licences l where l.id=$1 and l.status='pending_payment' for update of l`, [licenceId]);
   if (!p) return "none";
   if (!p.live) {
-    await db.query("update asset_licences set status='refunded' where id=$1", [licenceId]);
+    // refund_pending until the money has actually gone back (see sendAutomaticRefunds).
+    await db.query("update asset_licences set status='refund_pending' where id=$1", [licenceId]);
     await audit(db, null, "payments", "licence.asset_withdrawn", { licenceId });
     return "withdrawn";
   }
@@ -224,6 +225,10 @@ export async function cancelMission(ctx: Ctx, buyer: Org, missionId: string) {
     where n.id=o.id and n.id=$1 and n.buyer_org_id=$2 and o.status in ('open','pending_funding')
     returning n.*, o.status as previous_status`, [missionId, buyer.id]);
   if (!m) fail(404, "mission_not_found", "Mission not found or not cancellable");
+  // Close its Checkout so the buyer can't pay for a mission they just cancelled (if they do anyway,
+  // the payment webhook refunds it). Best effort.
+  if (m.previous_status === "pending_funding" && m.provider_session_id)
+    await ctx.pay.expireCheckout(m.provider_session_id).catch((err) => console.error("checkout expire failed", m.id, err));
   const unfilled = m.slots - m.slots_filled;
   // Only funded missions collected money.
   const refundDue = m.previous_status === "open" ? unfilled * Number(m.reward_cents) + Math.floor(Number(m.fee_cents) * unfilled / m.slots) : 0;
@@ -328,12 +333,12 @@ export async function setupPayoutAccount(ctx: Ctx, org: Org, a: { method: "bank"
     await audit(ctx.db, org.id, org.id, "payout_account.updated", { method: "token", network: a.network, walletAddress: a.walletAddress });
     return { method: "token" };
   }
-  const [existing] = await ctx.db.query("select provider_account_id from payout_accounts where org_id=$1", [org.id]);
+  const [existing] = await ctx.db.query("select method, provider_account_id from payout_accounts where org_id=$1", [org.id]);
   const link = await ctx.pay.connectOnboarding({ existingAccountId: existing?.provider_account_id, email: org.email,
     returnUrl });
   await ctx.db.query(`insert into payout_accounts (org_id, method, provider_account_id) values ($1,'bank',$2)
     on conflict (org_id) do update set method='bank', provider_account_id=$2, updated_at=now()`, [org.id, link.accountId]);
-  if (existing?.provider_account_id !== link.accountId)
+  if (existing?.provider_account_id !== link.accountId || existing?.method !== "bank")
     await audit(ctx.db, org.id, org.id, "payout_account.updated", { method: "bank", accountId: link.accountId });
   return { method: "bank", onboardingUrl: link.url };
 }

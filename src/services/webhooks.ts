@@ -5,24 +5,15 @@ import { applyCreditTopup, markOverageInvoicePaid, upsertSubscription } from "./
 import { markOrderBalancePaid, markOrderCheckoutPaid } from "./commerce.js";
 import { activateLicence, fundMission } from "./marketplace.js";
 import { applyReferralCommission, markMilestonePaid, reverseReferralCommission } from "./contracts.js";
-import { applyInvoiceRefund, applyRefund, recordPayment } from "./refunds.js";
-
-/** A payment that bought nothing (the thing was withdrawn or cancelled first) and goes straight back. */
-interface RefundDue { reason: "asset_withdrawn" | "mission_cancelled"; ref: string; paymentIntentId: string; amountCents: number }
+import { applyInvoiceRefund, applyRefund, oweRefund, recordPayment, sendAutomaticRefunds } from "./refunds.js";
 
 export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
-  const { refundDue, ...result } = await processEvent(ctx, e);
-  if (!refundDue) return result;
-  // Money goes back only after the event is recorded, and keyed, so a redelivery can't refund twice.
-  const r = refundDue as RefundDue;
-  try {
-    const refund = await ctx.pay.refund({ paymentIntentId: r.paymentIntentId, amountCents: r.amountCents, idempotencyKey: `unbought_${r.ref}` });
-    return { ...result, refunded: { ...r, refundId: refund.id } };
-  } catch (err) {
-    console.error("automatic refund failed; issue it by hand", r.ref, err);
-    await audit(ctx.db, null, "payments", "refund.automatic_failed", r).catch(() => {});
-    return { ...result, refunded: { ...r, refundId: null } };
-  }
+  const { refundOwed, ...result } = await processEvent(ctx, e);
+  if (!refundOwed) return result;
+  // The refund was recorded with the event; send it now. If this fails the cron sends it again,
+  // under the same idempotency key, so it can't go out twice.
+  const sent = await sendAutomaticRefunds(ctx, refundOwed as string);
+  return { ...result, refunded: { ref: refundOwed, refundId: sent.refunds[0]?.refundId ?? null } };
 }
 
 function processEvent(ctx: Ctx, e: PaymentEvent): Promise<Record<string, any>> {
@@ -32,10 +23,13 @@ function processEvent(ctx: Ctx, e: PaymentEvent): Promise<Record<string, any>> {
 
     switch (e.kind) {
       case "subscription.updated": {
+        const [before] = await db.query("select status from subscriptions where provider_subscription_id=$1", [e.providerSubscriptionId]);
         if (!(await upsertSubscription(db, e))) return { duplicate: false, stale: true };
+        const becameLive = !before || !["active", "trialing"].includes(before.status);
         // Two Checkouts opened side by side (two tabs) both complete: the customer is billed twice.
         // Stripe can't prevent it, so flag it for support to cancel one.
-        if (e.status === "active" || e.status === "trialing") {
+        // Only when this one becomes live, so renewals of an already-flagged pair don't flag it again.
+        if (becameLive && (e.status === "active" || e.status === "trialing")) {
           const others = await db.query(`select provider_subscription_id from subscriptions where org_id=$1 and product=
               (select product from subscriptions where provider_subscription_id=$2)
             and provider_subscription_id<>$2 and status in ('active','trialing','past_due','unpaid')`, [e.orgId, e.providerSubscriptionId]);
@@ -55,12 +49,8 @@ function processEvent(ctx: Ctx, e: PaymentEvent): Promise<Record<string, any>> {
           const outcome = e.purpose === "licence" ? await activateLicence(db, e.ref) : await fundMission(db, e.ref);
           if (outcome === "withdrawn" || outcome === "cancelled") {
             const reason = outcome === "withdrawn" ? "asset_withdrawn" : "mission_cancelled";
-            if (!e.paymentIntentId) {
-              await audit(db, e.orgId, "payments", "refund.automatic_failed", { reason, ref: e.ref, detail: "no payment intent" });
-              return { duplicate: false };
-            }
-            const refundDue: RefundDue = { reason, ref: e.ref, paymentIntentId: e.paymentIntentId, amountCents: e.amountCents };
-            return { duplicate: false, refundDue };
+            await oweRefund(db, { ref: e.ref, orgId: e.orgId, reason, paymentIntentId: e.paymentIntentId, amountCents: e.amountCents });
+            return { duplicate: false, refundOwed: e.ref };
           }
         }
         break;

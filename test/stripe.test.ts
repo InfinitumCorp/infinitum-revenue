@@ -87,6 +87,9 @@ describe("StripePayments.parseWebhook", () => {
     expect(await parse("customer.subscription.updated", sub([item(null)]))).toMatchObject({ planId: "scalvs_pro" });
     expect(await parse("customer.subscription.updated", sub([item("inf_retired_plan")]))).toMatchObject({ planId: "scalvs_pro" });
     expect(await parse("customer.subscription.updated", sub([item("other_key")]))).toMatchObject({ planId: "scalvs_pro" });
+    // A price whose lookup key moved to a newer price still names its plan in its metadata.
+    const moved = { ...item(null), price: { lookup_key: null, metadata: { plan_id: "scalvs_team" }, recurring: {} } };
+    expect(await parse("customer.subscription.updated", sub([moved]))).toMatchObject({ planId: "scalvs_team" });
   });
 
   it("maps paid one-off checkouts and ignores subscription and unpaid ones", async () => {

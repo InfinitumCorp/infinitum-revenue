@@ -4,6 +4,7 @@ import { drainAws } from "./aws.js";
 import { bootFromEnv } from "./boot.js";
 import { flushUnreportedUsage } from "./services/billing.js";
 import { retryPendingBankPayouts } from "./services/marketplace.js";
+import { sendAutomaticRefunds } from "./services/refunds.js";
 
 interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
@@ -25,7 +26,9 @@ export default {
     const { ctx: appCtx } = await bootFromEnv({ worker: true });
     try {
       // Independent jobs: one failing must not stop the other.
-      for (const [name, job] of [["flush-usage", flushUnreportedUsage], ["retry-payouts", retryPendingBankPayouts]] as const) {
+      const jobs = [["flush-usage", flushUnreportedUsage], ["retry-payouts", retryPendingBankPayouts],
+        ["automatic-refunds", (c: typeof appCtx) => sendAutomaticRefunds(c)]] as const;
+      for (const [name, job] of jobs) {
         try { console.log(`[cron] ${name}`, JSON.stringify(await job(appCtx))); }
         catch (err) { console.error(`[cron] ${name} failed`, err); }
       }

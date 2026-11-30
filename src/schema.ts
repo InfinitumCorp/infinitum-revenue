@@ -325,3 +325,26 @@ alter table overage_invoices add column if not exists refunded_cents bigint not 
 export const API_KEY_LAST_USED_SQL = String.raw`
 alter table api_keys add column if not exists last_used_at timestamptz;
 `;
+
+/**
+ * Automatic refunds (30 Nov 2026): money for something that was gone before the payment landed (an
+ * asset withdrawn or a mission cancelled mid-Checkout) is owed back. Recorded with the webhook event,
+ * sent right after, and retried by the cron under the same idempotency key until it goes through.
+ */
+export const AUTOMATIC_REFUNDS_SQL = String.raw`
+create table if not exists automatic_refunds (
+  ref text primary key,                         -- the licence or mission the payment was for
+  org_id text references orgs(id),
+  reason text not null,                         -- asset_withdrawn | mission_cancelled
+  payment_intent_id text,                       -- null: can't be refunded automatically
+  amount_cents bigint not null,
+  status text not null default 'pending' check (status in ('pending','sent','needs_review')),
+  provider_refund_id text,
+  attempts integer not null default 0,
+  last_error text,
+  created_at timestamptz not null default now(),
+  sent_at timestamptz
+);
+alter table asset_licences drop constraint if exists asset_licences_status_check;
+alter table asset_licences add constraint asset_licences_status_check check (status in ('pending_payment','active','refund_pending','refunded'));
+`;

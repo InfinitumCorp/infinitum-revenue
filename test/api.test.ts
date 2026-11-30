@@ -147,6 +147,10 @@ describe("subscriptions", () => {
     expect((await webhook(sub("sub_tab2") as any)).duplicateSubscriptions).toEqual(["sub_tab2", "sub_tab1"]);
     const dupes = (await call("GET", "/v1/admin/subscriptions/duplicates", ADMIN)).body;
     expect(dupes).toEqual([{ org_id: orgId, product: "scalvs", subscriptions: ["sub_tab1", "sub_tab2"] }]);
+    // A renewal of either one while the pair is still live doesn't raise it again.
+    expect((await webhook(sub("sub_tab1") as any)).duplicateSubscriptions).toBeUndefined();
+    const flagged = await db.query("select count(*)::int as n from audit_log where org_id=$1 and action='subscription.duplicate'", [orgId]);
+    expect(flagged[0].n).toBe(1);
     await webhook({ ...sub("sub_tab2"), status: "canceled" } as any);
     expect((await call("GET", "/v1/admin/subscriptions/duplicates", ADMIN)).body).toEqual([]);
   });

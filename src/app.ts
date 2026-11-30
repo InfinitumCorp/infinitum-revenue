@@ -12,6 +12,7 @@ import * as market from "./services/marketplace.js";
 import * as contracts from "./services/contracts.js";
 import { handlePaymentEvent } from "./services/webhooks.js";
 import { revenueReport } from "./services/reports.js";
+import { listAutomaticRefunds, sendAutomaticRefunds } from "./services/refunds.js";
 import { conjureRoutesFromEnv, type ConjureRouteHandler } from "./conjure/conjure.mjs";
 import * as drop from "./services/drop.js";
 import { geoMiddleware } from "./geo/hook.js";
@@ -234,6 +235,12 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
       array_agg(provider_subscription_id order by updated_at) as subscriptions
     from subscriptions where status in ('active','trialing','past_due','unpaid')
     group by org_id, product having count(*) > 1 order by org_id limit 200`)));
+  // Refunds owed for payments that bought nothing (asset withdrawn / mission cancelled mid-Checkout).
+  admin.get("/refunds", async (c) => {
+    const status = z.enum(["pending", "sent", "needs_review"]).optional().parse(c.req.query("status") || undefined);
+    return c.json(await listAutomaticRefunds(db, status));
+  });
+  admin.post("/refunds/retry", async (c) => c.json(await sendAutomaticRefunds(ctx)));
   admin.post("/payouts/retry", async (c) => c.json(await market.retryPendingBankPayouts(ctx)));
   admin.get("/payouts", async (c) => {
     const status = z.enum(market.PAYOUT_STATUSES).optional().parse(c.req.query("status") || undefined);

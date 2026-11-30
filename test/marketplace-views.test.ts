@@ -1,15 +1,16 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { migrate, pgliteDb, type Db } from "../src/db.js";
-import { FakePayments } from "../src/payments.js";
+import { AmbiguousPaymentError, FakePayments } from "../src/payments.js";
 import type { Ctx } from "../src/context.js";
 
-let db: Db, app: ReturnType<typeof createApp>, evt = 0;
+let db: Db, app: ReturnType<typeof createApp>, pay: FakePayments, evt = 0;
 
 beforeEach(async () => {
   db = await pgliteDb();
   await migrate(db);
-  const ctx: Ctx = { db, pay: new FakePayments(), config: { publicUrl: "https://infinitum.test", adminApiKey: "a".repeat(40), tokenPayoutsEnabled: false } };
+  pay = new FakePayments();
+  const ctx: Ctx = { db, pay, config: { publicUrl: "https://infinitum.test", adminApiKey: "a".repeat(40), tokenPayoutsEnabled: false } };
   app = createApp(ctx);
 });
 
@@ -127,8 +128,10 @@ describe("the org's own marketplace records", () => {
 
     const paid = await (await webhook({ kind: "checkout.completed", sessionId: "cs_wd", paymentIntentId: "pi_wd", purpose: "licence",
       ref: lic.licenceId, orgId: buyer.orgId, amountCents: 10000 })).json() as any;
-    expect(paid.refunded).toMatchObject({ reason: "asset_withdrawn", ref: lic.licenceId, paymentIntentId: "pi_wd", amountCents: 10000, refundId: expect.stringMatching(/^re_/) });
+    expect(paid.refunded).toEqual({ ref: lic.licenceId, refundId: expect.stringMatching(/^re_/) });
     expect((await call("GET", "/v1/me/licences", buyer.apiKey)).body[0].status).toBe("refunded");
+    expect((await db.query("select * from automatic_refunds where ref=$1", [lic.licenceId]))[0])
+      .toMatchObject({ reason: "asset_withdrawn", payment_intent_id: "pi_wd", status: "sent", attempts: 1 });
     expect((await call("GET", "/v1/earnings", seller.apiKey)).body).toEqual({ availableCents: 0, pendingCents: 0 });
 
     // Stripe's charge.refunded for that refund comes back: nothing to take from the contributor.
@@ -145,10 +148,49 @@ describe("the org's own marketplace records", () => {
     const m = (await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "T", brief: "B",
       permittedUse: "accessibility_mapping", rewardCents: 1000, slots: 2 })).body;
     expect((await call("POST", `/v1/missions/${m.missionId}/cancel`, buyer.apiKey)).body).toMatchObject({ refundDueCents: 0, refundIssued: true });
+    // Its Checkout is closed, so normally it can't be paid at all.
+    expect(pay.calls.filter((c) => c.op === "expireCheckout").map((c) => c.args.sessionId))
+      .toEqual([(await db.query("select provider_session_id from missions where id=$1", [m.missionId]))[0].provider_session_id]);
     const paid = await (await webhook({ kind: "checkout.completed", sessionId: "cs_mc", paymentIntentId: "pi_mc", purpose: "mission",
       ref: m.missionId, orgId: buyer.orgId, amountCents: 2400 })).json() as any;
-    expect(paid.refunded).toMatchObject({ reason: "mission_cancelled", ref: m.missionId, amountCents: 2400, refundId: expect.stringMatching(/^re_/) });
+    expect(paid.refunded).toEqual({ ref: m.missionId, refundId: expect.stringMatching(/^re_/) });
     expect((await call("GET", "/v1/missions", buyer.apiKey)).body[0].status).toBe("cancelled");
     expect((await call("GET", "/v1/marketplace/hrvst/missions", buyer.apiKey)).body).toEqual([]);
+  });
+
+  it("keeps an owed refund until it goes through, and hands refusals to a person", async () => {
+    const seller = await signup("Flaky", "individual");
+    const buyer = await signup("Owed");
+    await call("POST", "/v1/consents", seller.apiKey, { product: "hrvst" });
+    const list = async (c: string) => (await call("POST", "/v1/marketplace/assets", seller.apiKey, { product: "hrvst", title: c,
+      permittedUses: ["retail_analytics"], priceCents: 1000, contentHash: hash(c) })).body;
+    const a1 = await list("1"), a2 = await list("2");
+    const l1 = (await call("POST", `/v1/marketplace/assets/${a1.id}/licence`, buyer.apiKey, { use: "retail_analytics" })).body;
+    const l2 = (await call("POST", `/v1/marketplace/assets/${a2.id}/licence`, buyer.apiKey, { use: "retail_analytics" })).body;
+    await call("DELETE", "/v1/consents/hrvst", seller.apiKey);
+
+    const refund = pay.refund.bind(pay);
+    const errors = console.error, warn = console.warn; console.error = () => {}; console.warn = () => {};
+    try {
+      // Stripe times out on the first; refuses the second outright.
+      pay.refund = async () => { throw new AmbiguousPaymentError(new Error("timeout")); };
+      const r1 = await (await webhook({ kind: "checkout.completed", sessionId: "cs1", paymentIntentId: "pi_1", purpose: "licence", ref: l1.licenceId, orgId: buyer.orgId, amountCents: 1000 })).json() as any;
+      expect(r1.refunded).toEqual({ ref: l1.licenceId, refundId: null });
+      pay.refund = async () => { throw new Error("charge already refunded"); };
+      await webhook({ kind: "checkout.completed", sessionId: "cs2", paymentIntentId: "pi_2", purpose: "licence", ref: l2.licenceId, orgId: buyer.orgId, amountCents: 1000 });
+
+      const statuses = async () => Object.fromEntries((await call("GET", "/v1/me/licences", buyer.apiKey)).body.map((l: any) => [l.id, l.status]));
+      expect(await statuses()).toEqual({ [l1.licenceId]: "refund_pending", [l2.licenceId]: "refund_pending" });
+      const admin = (path: string, method = "GET") => call(method, path, "a".repeat(40));
+      expect((await admin("/v1/admin/refunds?status=needs_review")).body.map((r: any) => r.ref)).toEqual([l2.licenceId]);
+
+      // The cron (or an operator) retries the pending one under the same key.
+      pay.refund = refund;
+      expect((await admin("/v1/admin/refunds/retry", "POST")).body).toMatchObject({ sent: 1, failed: 0, needsReview: 1 });
+      expect((await statuses())[l1.licenceId]).toBe("refunded");
+      const keys = pay.calls.filter((c) => c.op === "refund").map((c) => c.args.idempotencyKey);
+      expect(keys).toEqual([`unbought_${l1.licenceId}`]);
+      expect((await admin("/v1/admin/refunds/retry", "POST")).body).toMatchObject({ sent: 0 });
+    } finally { console.error = errors; console.warn = warn; }
   });
 });

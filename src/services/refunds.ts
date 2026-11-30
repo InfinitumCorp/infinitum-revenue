@@ -9,7 +9,8 @@
  * balance negative and is recovered from future earnings.
  */
 import { newId, type Db } from "../db.js";
-import { audit } from "../context.js";
+import { audit, type Ctx } from "../context.js";
+import { AmbiguousPaymentError } from "../payments.js";
 import { CREDIT_PACKS } from "../catalog.js";
 
 export async function recordPayment(db: Db, p: { paymentIntentId?: string; orgId: string; purpose: string; ref: string; amountCents: number }) {
@@ -94,3 +95,57 @@ export async function applyInvoiceRefund(db: Db, a: { invoiceId: string; paidCen
   await audit(db, hit.org_id, "payments", `${hit.kind}.refunded`, { id: hit.id, invoiceId: a.invoiceId, refundedCents: total, full });
   return { [hit.kind === "milestone" ? "milestoneId" : "overageInvoiceId"]: hit.id, refundedCents: total, full, statusChanged: full && !!changed?.refunded && before < a.paidCents };
 }
+
+// ------------------------------------------------------------- automatic refunds
+
+export type AutomaticRefundReason = "asset_withdrawn" | "mission_cancelled";
+
+/** Records a refund owed for a payment that bought nothing. Call inside the webhook's transaction. */
+export async function oweRefund(db: Db, r: { ref: string; orgId?: string; reason: AutomaticRefundReason; paymentIntentId?: string; amountCents: number }) {
+  await db.query(`insert into automatic_refunds (ref, org_id, reason, payment_intent_id, amount_cents, status)
+    values ($1,$2,$3,$4,$5,$6) on conflict (ref) do nothing`,
+    [r.ref, r.orgId ?? null, r.reason, r.paymentIntentId ?? null, r.amountCents, r.paymentIntentId ? "pending" : "needs_review"]);
+  await audit(db, r.orgId ?? null, "payments", "refund.owed", r);
+}
+
+/** Stripe keeps idempotency keys for 24 hours; a refund still unsent after that needs a person. */
+const AUTO_REFUND_WINDOW = "23 hours";
+
+/**
+ * Sends owed refunds: one (`ref`), or every pending one from the last 23 hours (the cron). Keyed by
+ * `unbought_<ref>`, so a resend after a timeout can't refund twice. Refused outright (not a timeout),
+ * a refund goes to needs_review. A licence moves from refund_pending to refunded once sent.
+ */
+export async function sendAutomaticRefunds(ctx: Ctx, ref?: string) {
+  const rows = await ctx.db.query(`select * from automatic_refunds where status='pending' and ($1::text is null or ref=$1)
+    and created_at > now() - $2::interval order by created_at limit 50`, [ref ?? null, AUTO_REFUND_WINDOW]);
+  const out = { sent: 0, failed: 0, needsReview: 0, refunds: [] as { ref: string; refundId: string | null }[] };
+  for (const r of rows) {
+    try {
+      const refund = await ctx.pay.refund({ paymentIntentId: r.payment_intent_id, amountCents: Number(r.amount_cents), idempotencyKey: `unbought_${r.ref}` });
+      await ctx.db.tx(async (db) => {
+        await db.query("update automatic_refunds set status='sent', provider_refund_id=$2, sent_at=now(), attempts=attempts+1 where ref=$1", [r.ref, refund.id]);
+        await db.query("update asset_licences set status='refunded' where id=$1 and status='refund_pending'", [r.ref]);
+      });
+      out.sent++;
+      out.refunds.push({ ref: r.ref, refundId: refund.id });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const ambiguous = err instanceof AmbiguousPaymentError;
+      console.error("automatic refund failed", r.ref, message);
+      await ctx.db.query(`update automatic_refunds set attempts=attempts+1, last_error=$2,
+        status = case when $3 then status else 'needs_review' end where ref=$1`, [r.ref, message.slice(0, 500), ambiguous]);
+      if (!ambiguous) await audit(ctx.db, r.org_id, "payments", "refund.automatic_failed", { ref: r.ref, error: message.slice(0, 500) }).catch(() => {});
+      out.failed++;
+      out.refunds.push({ ref: r.ref, refundId: null });
+    }
+  }
+  const [stale] = await ctx.db.query(`select count(*)::int as n from automatic_refunds
+    where status='needs_review' or (status='pending' and created_at <= now() - $1::interval)`, [AUTO_REFUND_WINDOW]);
+  out.needsReview = Number(stale.n);
+  if (out.needsReview) console.warn(`refunds: ${out.needsReview} automatic refunds need a person; see GET /v1/admin/refunds`);
+  return out;
+}
+
+export const listAutomaticRefunds = (db: Db, status?: string) =>
+  db.query(`select * from automatic_refunds where ($1::text is null or status=$1) order by created_at desc limit 200`, [status ?? null]);

@@ -50,6 +50,8 @@ export interface PaymentProvider {
   connectOnboarding(a: { existingAccountId?: string | null; email?: string | null; returnUrl: string }): Promise<{ accountId: string; url: string }>;
   transfer(a: { destination: string; amountCents: number; idempotencyKey: string }): Promise<{ id: string }>;
   refund(a: { paymentIntentId: string; amountCents: number; idempotencyKey: string }): Promise<{ id: string }>;
+  /** Closes an open Checkout session so it can no longer be paid. Already closed is fine. */
+  expireCheckout(sessionId: string): Promise<void>;
   parseWebhook(rawBody: string, signature: string | undefined): Promise<PaymentEvent>;
 }
 
@@ -198,6 +200,16 @@ export class StripePayments implements PaymentProvider {
     }
   }
 
+  async expireCheckout(sessionId: string) {
+    try {
+      await this.stripe.checkout.sessions.expire(sessionId);
+    } catch (err: any) {
+      // Already complete or expired: nothing left to close.
+      if (err?.type === "StripeInvalidRequestError") return;
+      throw err;
+    }
+  }
+
   /**
    * The invoice a payment intent paid, if any. Charges no longer carry their invoice, so ask
    * Stripe's invoice payments. Best effort: a failed lookup only skips referral clawback.
@@ -232,7 +244,10 @@ export class StripePayments implements PaymentProvider {
         const pe = planItem?.current_period_end ?? o.current_period_end;
         return {
           kind: "subscription.updated", eventId: e.id, providerSubscriptionId: o.id,
-          orgId: o.metadata?.org_id, planId: (pricedPlan && getPlan(pricedPlan) ? pricedPlan : undefined) ?? o.metadata?.plan_id,
+          // Lookup key, else the price's own plan_id (stripe:sync sets it; a price whose key moved to a
+          // newer price keeps it), and only then the Checkout-time metadata.
+          orgId: o.metadata?.org_id,
+          planId: [pricedPlan, planItem?.price?.metadata?.plan_id].find((id) => id && getPlan(id)) ?? o.metadata?.plan_id,
           status: e.type === "customer.subscription.deleted" ? "canceled" : o.status,
           quantity: planItem?.quantity ?? 1,
           periodStart: ps ? new Date(ps * 1000) : null, periodEnd: pe ? new Date(pe * 1000) : null,
@@ -301,7 +316,7 @@ export async function syncCatalogToStripe(stripe: Stripe, log = console.log) {
     const found = await stripe.prices.list({ lookup_keys: [key], limit: 1 });
     if (found.data.length && found.data[0].unit_amount === p.priceCents) continue;
     await stripe.prices.create({
-      lookup_key: key, transfer_lookup_key: true, currency: "usd", unit_amount: p.priceCents,
+      lookup_key: key, transfer_lookup_key: true, currency: "usd", unit_amount: p.priceCents, metadata: { plan_id: p.id },
       recurring: { interval: p.interval },
       product_data: { name: p.name, metadata: { plan_id: p.id, product: p.product } },
     });
@@ -327,6 +342,7 @@ export class FakePayments implements PaymentProvider {
   async connectOnboarding(a: any) { const accountId = a.existingAccountId ?? this.id("acct"); return this.rec("connectOnboarding", a, { accountId, url: `https://pay.test/connect/${accountId}` }); }
   async transfer(a: any) { return this.rec("transfer", a, { id: this.id("tr") }); }
   async refund(a: any) { return this.rec("refund", a, { id: this.id("re") }); }
+  async expireCheckout(sessionId: string) { this.rec("expireCheckout", { sessionId }, undefined); }
   /** Test webhooks are plain JSON PaymentEvents; the signature must equal "test". */
   async parseWebhook(raw: string, sig: string | undefined) {
     if (sig !== "test") throw new Error("bad signature");
