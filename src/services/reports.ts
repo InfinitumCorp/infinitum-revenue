@@ -33,10 +33,21 @@ export async function revenueReport(db: Db) {
   const [refunds] = await db.query(`select
       (select coalesce(sum(refunded_cents),0) from payments)::bigint as checkout,
       ((select coalesce(sum(refunded_cents),0) from milestones) + (select coalesce(sum(refunded_cents),0) from overage_invoices))::bigint as invoices`);
+  // Paying = a live paid subscription or retainer. Free tiers and bundles don't count.
+  const [funnel] = await db.query(`with paying as (
+      select org_id from subscriptions where status in ('active','past_due') union
+      select org_id from retainers where status in ('active','past_due'))
+    select (select count(*) from orgs)::int as orgs,
+      (select count(*) from paying)::int as paying,
+      (select count(*) from orgs where created_at >= date_trunc('month', now()))::int as new_this_month,
+      (select count(*) from referral_attributions)::int as referred,
+      (select count(*) from referral_attributions a join paying p on p.org_id=a.org_id)::int as referred_paying`);
   const retainerMrr = Number(ret.mrr);
   const mrr = Object.values(mrrByProduct).reduce((a, b) => a + b, 0) + retainerMrr;
   return {
     currency: "usd", unit: "cents",
+    customers: { orgs: funnel.orgs, paying: funnel.paying, newThisMonth: funnel.new_this_month,
+      referred: funnel.referred, referredPaying: funnel.referred_paying },
     recurring: { mrr: Math.round(mrr), arr: Math.round(mrr * 12), byProduct: mrrByProduct,
       retainers: { mrr: Math.round(retainerMrr), count: Number(ret.n) } },
     usageThisMonth: { overage: usage.overage, prepaidCreditsConsumed: usage.credits },

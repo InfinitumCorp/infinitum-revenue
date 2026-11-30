@@ -84,6 +84,11 @@ describe("partner view", () => {
       expect.objectContaining({ code: "QUIET", signups: 0, in_window: 0 }),
     ]);
     expect(stats.commission).toEqual({ earnedCents: 2000, reversedCents: 500, netCents: 1500 });
+
+    await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_ref", orgId: customer.orgId, planId: "scalvs_pro", status: "active",
+      quantity: 1, periodStart: null, periodEnd: null, cancelAtPeriodEnd: false });
+    const report = await call("GET", "/v1/admin/reports/revenue", "a".repeat(40));
+    expect(report.customers).toEqual({ orgs: 3, paying: 1, newThisMonth: 3, referred: 2, referredPaying: 1 });
     expect((await call("GET", "/v1/referral-codes", customer.apiKey))).toEqual({ codes: [], commission: { earnedCents: 0, reversedCents: 0, netCents: 0 } });
   });
 });
