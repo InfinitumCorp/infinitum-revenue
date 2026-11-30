@@ -226,6 +226,9 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   });
 
   admin.post("/usage/flush", async (c) => c.json(await billing.flushUnreportedUsage(ctx)));
+  // Overage too old for Stripe's meters, billed on one invoice per org. `?dryRun=true` only lists it.
+  admin.post("/usage/invoice-expired", async (c) =>
+    c.json(await billing.invoiceExpiredOverage(ctx, { dryRun: c.req.query("dryRun") === "true" })));
   admin.get("/reports/revenue", async (c) => c.json(await revenueReport(db)));
 
   app.route("/v1/admin", admin);

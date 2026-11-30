@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { CID_SCHEMA_SQL, DROP_SCHEMA_SQL, SCHEMA_SQL, SUBSCRIPTION_EVENT_ORDER_SQL } from "./schema.js";
+import { CID_SCHEMA_SQL, DROP_SCHEMA_SQL, SCHEMA_SQL, SUBSCRIPTION_EVENT_ORDER_SQL, OVERAGE_INVOICES_SQL } from "./schema.js";
 
 /** Minimal database surface shared by Postgres (production) and PGlite (tests / local dev). */
 export interface Db {
@@ -23,6 +23,7 @@ export async function migrate(db: Db) {
   await db.exec(DROP_SCHEMA_SQL);
   await db.exec(CID_SCHEMA_SQL);
   await db.exec(SUBSCRIPTION_EVENT_ORDER_SQL);
+  await db.exec(OVERAGE_INVOICES_SQL);
 }
 
 /**

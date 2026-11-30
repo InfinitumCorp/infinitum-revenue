@@ -117,6 +117,18 @@ describe.skipIf(!url).each([{ perRequest: false }, { perRequest: true }])("on re
     expect((await db.query("select count(*)::int as n from cid_links where subject=$1", [sub]))[0].n).toBe(1);
   });
 
+  it("bills overage too old for Stripe on one invoice per org", async () => {
+    const { orgId } = (await call("POST", "/v1/signup", undefined, { name: "Late Usage" })).body;
+    await db.query(`insert into usage_events (id, org_id, meter, quantity, billed_as, cost_cents, idempotency_key, occurred_at)
+      select 'use_late_' || g || $2, $1, 'scalvs_agent_task', 10, 'overage', 20.25, 'late-' || g, now() - interval '40 days'
+      from generate_series(1, 4) g`, [orgId, String(perRequest)]);
+    const dry = await call("POST", "/v1/admin/usage/invoice-expired?dryRun=true", ADMIN);
+    expect(dry.body.orgs).toContainEqual({ orgId, events: 4, amountCents: 81 });
+    const run = await call("POST", "/v1/admin/usage/invoice-expired", ADMIN);
+    expect(run.body.invoices).toContainEqual(expect.objectContaining({ orgId, amountCents: 81 }));
+    expect((await call("POST", "/v1/admin/usage/invoice-expired", ADMIN)).body.created).toBe(0);
+  });
+
   it("registers Genesis Drop wallets", async () => {
     const wallet = perRequest ? "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" : "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T";
     const r = await call("POST", "/v1/drop/registrations", undefined, { wallet, picks: ["FIRM", "VEIL"] });

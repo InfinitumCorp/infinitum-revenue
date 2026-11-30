@@ -418,8 +418,8 @@ export async function flushUnreportedUsage(ctx: Ctx) {
     } catch (err) { console.error("flush failed", r.id, err); }
   }
   const [stale] = await ctx.db.query(`select count(*)::int as n, coalesce(sum(cost_cents),0)::float8 as cents from usage_events
-    where billed_as='overage' and reported_at is null and occurred_at <= now() - $1::interval`, [window]);
-  if (stale.n > 0) console.warn(`usage flush: ${stale.n} overage events (${stale.cents} cents) are too old for Stripe and need billing by hand`);
+    where billed_as='overage' and reported_at is null and overage_invoice_id is null and occurred_at <= now() - $1::interval`, [window]);
+  if (stale.n > 0) console.warn(`usage flush: ${stale.n} overage events (${stale.cents} cents) are too old for Stripe; bill them with POST /v1/admin/usage/invoice-expired`);
   return { pending: rows.length, sent, expired: Number(stale.n), expiredCents: Number(stale.cents) };
 }
 
@@ -478,3 +478,81 @@ export async function applyCreditTopup(db: Db, orgId: string, packId: string, se
 
 export const publicPlans = () => PLANS.map(({ id, product, name, channel, priceCents, interval, perSeat, included, overage, features, bundle, trialDays, allowedKinds }) =>
   ({ id, product, name, channel, priceCents, interval, perSeat: !!perSeat, included: included ?? {}, overage: !!overage, features: features ?? [], bundle: bundle ?? [], trialDays, allowedKinds }));
+
+// ------------------------------------------------------------- late overage invoices
+
+/** Stripe won't charge less than this; smaller late overage waits until more builds up. */
+export const OVERAGE_INVOICE_MINIMUM_CENTS = 50;
+/** Stripe keeps idempotency keys for 24 hours; an invoice still unsent after that needs a person. */
+const OVERAGE_RESEND_WINDOW = "23 hours";
+
+/**
+ * Bills overage that is too old for Stripe's meters on one invoice per org. Two steps, so a
+ * crash or timeout part-way never bills twice:
+ *   1. claim: each org's unbilled late events are tied to a new pending overage invoice;
+ *   2. send: every pending invoice (new, or left by an earlier failed run) is sent to Stripe
+ *      keyed by its own id, so a resend finishes the same Stripe invoice.
+ * With dryRun nothing is claimed or sent; the result lists what would be billed.
+ */
+export async function invoiceExpiredOverage(ctx: Ctx, opts: { dryRun?: boolean } = {}) {
+  const window = `${METER_EVENT_MAX_AGE_DAYS} days`;
+  const due = await ctx.db.query(`select org_id, count(*)::int as events, round(sum(cost_cents))::bigint as cents
+    from usage_events where billed_as='overage' and reported_at is null and overage_invoice_id is null
+      and occurred_at <= now() - $1::interval
+    group by org_id order by org_id`, [window]);
+  const billable = due.filter((d) => Number(d.cents) >= OVERAGE_INVOICE_MINIMUM_CENTS);
+  const belowMinimum = due.length - billable.length;
+  if (opts.dryRun)
+    return { dryRun: true, orgs: billable.map((d) => ({ orgId: d.org_id, events: d.events, amountCents: Number(d.cents) })), belowMinimum };
+
+  let claimed = 0;
+  for (const d of billable) {
+    await ctx.db.tx(async (db) => {
+      await db.query("select pg_advisory_xact_lock(hashtext($1))", [`overage_invoice:${d.org_id}`]);
+      // Count again under the lock: another run may have claimed some of these events meanwhile.
+      const [now] = await db.query(`select count(*)::int as events, round(sum(cost_cents))::bigint as cents from usage_events
+        where org_id=$1 and billed_as='overage' and reported_at is null and overage_invoice_id is null
+          and occurred_at <= now() - $2::interval`, [d.org_id, window]);
+      if (!(Number(now.cents) >= OVERAGE_INVOICE_MINIMUM_CENTS)) return;
+      const id = newId("ovi");
+      await db.query("insert into overage_invoices (id, org_id, amount_cents, events) values ($1,$2,$3,$4)", [id, d.org_id, Number(now.cents), now.events]);
+      await db.query(`update usage_events set overage_invoice_id=$2 where org_id=$1 and billed_as='overage' and reported_at is null
+        and overage_invoice_id is null and occurred_at <= now() - $3::interval`, [d.org_id, id, window]);
+      await audit(db, d.org_id, "admin", "usage.overage_invoice_created", { overageInvoiceId: id, events: now.events, amountCents: Number(now.cents) });
+      claimed++;
+    });
+  }
+
+  const pending = await ctx.db.query(`select * from overage_invoices where status='pending' and created_at > now() - $1::interval
+    order by created_at limit 100`, [OVERAGE_RESEND_WINDOW]);
+  const out = { dryRun: false, created: claimed, sent: 0, failed: 0, needsReview: 0, belowMinimum, invoices: [] as { id: string; orgId: string; amountCents: number; providerInvoiceId: string }[] };
+  for (const inv of pending) {
+    try {
+      const org = await getOrg(ctx.db, inv.org_id);
+      const sent = await ctx.pay.sendInvoice({
+        customerId: await customerId(ctx, org), dueDays: 14, amountCents: Number(inv.amount_cents), idempotencyKey: `overage_${inv.id}`,
+        description: `Usage overage from more than ${METER_EVENT_MAX_AGE_DAYS} days ago (${inv.events} events)`,
+        metadata: { overage_invoice_id: inv.id, org_id: inv.org_id },
+      });
+      await ctx.db.tx(async (db) => {
+        await db.query(`update overage_invoices set status='sent', provider_invoice_id=$2, invoice_url=$3, sent_at=now()
+          where id=$1 and status='pending'`, [inv.id, sent.id, sent.url]);
+        await db.query("update usage_events set reported_at=now() where overage_invoice_id=$1 and reported_at is null", [inv.id]);
+      });
+      out.sent++;
+      out.invoices.push({ id: inv.id, orgId: inv.org_id, amountCents: Number(inv.amount_cents), providerInvoiceId: sent.id });
+    } catch (err) {
+      // Stays pending; the next run resends with the same key and finishes the same Stripe invoice.
+      console.error("overage invoice failed; will retry", inv.id, err);
+      out.failed++;
+    }
+  }
+  const [stale] = await ctx.db.query(`select count(*)::int as n from overage_invoices where status='pending' and created_at <= now() - $1::interval`,
+    [OVERAGE_RESEND_WINDOW]);
+  out.needsReview = Number(stale.n);
+  if (out.needsReview) console.warn(`usage: ${out.needsReview} overage invoices are still unsent after a day; check them in Stripe`);
+  return out;
+}
+
+export const markOverageInvoicePaid = (db: Db, id: string) =>
+  db.query("update overage_invoices set status='paid', paid_at=now() where id=$1 and status in ('pending','sent')", [id]);

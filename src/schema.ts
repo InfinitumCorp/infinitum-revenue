@@ -286,3 +286,24 @@ create table if not exists cid_links (
 export const SUBSCRIPTION_EVENT_ORDER_SQL = String.raw`
 alter table subscriptions add column if not exists provider_event_at timestamptz;
 `;
+
+/**
+ * Late overage (30 Nov 2026): overage Stripe's meters can no longer accept (older than 35 days)
+ * is billed on a one-off invoice per org. Each usage event joins at most one such invoice.
+ */
+export const OVERAGE_INVOICES_SQL = String.raw`
+create table if not exists overage_invoices (
+  id text primary key,
+  org_id text not null references orgs(id),
+  amount_cents bigint not null check (amount_cents > 0),
+  events integer not null,
+  status text not null default 'pending' check (status in ('pending','sent','paid')),
+  provider_invoice_id text unique,
+  invoice_url text,
+  created_at timestamptz not null default now(),
+  sent_at timestamptz,
+  paid_at timestamptz
+);
+alter table usage_events add column if not exists overage_invoice_id text references overage_invoices(id);
+create index if not exists usage_events_overage_invoice_idx on usage_events(overage_invoice_id);
+`;

@@ -1,7 +1,7 @@
 /** Single entry point for payment-provider events. Every event is processed at most once. */
 import type { Ctx } from "../context.js";
 import type { PaymentEvent } from "../payments.js";
-import { applyCreditTopup, upsertSubscription } from "./billing.js";
+import { applyCreditTopup, markOverageInvoicePaid, upsertSubscription } from "./billing.js";
 import { markOrderBalancePaid, markOrderCheckoutPaid } from "./commerce.js";
 import { activateLicence, fundMission } from "./marketplace.js";
 import { applyReferralCommission, markMilestonePaid, reverseReferralCommission } from "./contracts.js";
@@ -26,6 +26,7 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
       case "invoice.paid": {
         if (e.metadata.milestone_id) await markMilestonePaid(db, e.metadata.milestone_id);
         if (e.metadata.order_id) await markOrderBalancePaid(db, e.metadata.order_id);
+        if (e.metadata.overage_invoice_id) await markOverageInvoicePaid(db, e.metadata.overage_invoice_id);
         const [org] = await db.query("select id from orgs where provider_customer_id=$1", [e.customerId]);
         if (org && e.amountCents > 0) await applyReferralCommission(db, org.id, e.invoiceId, e.amountCents);
         break;
