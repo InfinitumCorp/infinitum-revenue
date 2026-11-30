@@ -31,9 +31,22 @@ function processEvent(ctx: Ctx, e: PaymentEvent): Promise<Record<string, any>> {
     if (!fresh) return { duplicate: true };
 
     switch (e.kind) {
-      case "subscription.updated":
+      case "subscription.updated": {
         if (!(await upsertSubscription(db, e))) return { duplicate: false, stale: true };
+        // Two Checkouts opened side by side (two tabs) both complete: the customer is billed twice.
+        // Stripe can't prevent it, so flag it for support to cancel one.
+        if (e.status === "active" || e.status === "trialing") {
+          const others = await db.query(`select provider_subscription_id from subscriptions where org_id=$1 and product=
+              (select product from subscriptions where provider_subscription_id=$2)
+            and provider_subscription_id<>$2 and status in ('active','trialing','past_due','unpaid')`, [e.orgId, e.providerSubscriptionId]);
+          if (others.length) {
+            const ids = [e.providerSubscriptionId, ...others.map((o) => o.provider_subscription_id)];
+            await audit(db, e.orgId, "payments", "subscription.duplicate", { subscriptions: ids });
+            return { duplicate: false, duplicateSubscriptions: ids };
+          }
+        }
         break;
+      }
       case "checkout.completed":
         await recordPayment(db, e);
         if (e.purpose === "credits") await applyCreditTopup(db, e.orgId, e.ref, e.sessionId);

@@ -139,6 +139,18 @@ describe("subscriptions", () => {
     expect((await call("GET", "/v1/admin/reports/revenue", ADMIN)).body.recurring.byProduct.scalvs).toBeUndefined();
   });
 
+  it("flags a customer billed by two subscriptions for one product", async () => {
+    const { orgId } = await signup("TwoTabs");
+    const sub = (id: string) => ({ kind: "subscription.updated", providerSubscriptionId: id, orgId, planId: "scalvs_pro", status: "active", quantity: 1,
+      periodStart: new Date(), periodEnd: new Date(Date.now() + 864e5), cancelAtPeriodEnd: false });
+    expect((await webhook(sub("sub_tab1") as any)).duplicateSubscriptions).toBeUndefined();
+    expect((await webhook(sub("sub_tab2") as any)).duplicateSubscriptions).toEqual(["sub_tab2", "sub_tab1"]);
+    const dupes = (await call("GET", "/v1/admin/subscriptions/duplicates", ADMIN)).body;
+    expect(dupes).toEqual([{ org_id: orgId, product: "scalvs", subscriptions: ["sub_tab1", "sub_tab2"] }]);
+    await webhook({ ...sub("sub_tab2"), status: "canceled" } as any);
+    expect((await call("GET", "/v1/admin/subscriptions/duplicates", ADMIN)).body).toEqual([]);
+  });
+
   it("won't open a second subscription while the first is behind on payment", async () => {
     const { apiKey, orgId } = await signup("Overdue");
     await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_due", orgId, planId: "scalvs_pro", status: "active", quantity: 1,

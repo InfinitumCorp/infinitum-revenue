@@ -229,6 +229,11 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json({ org, entitlements: ent.products, creditsCents: ent.credits_cents, earnings, subscriptions, payouts, orders, engagements });
   });
 
+  // Orgs billed by two live subscriptions for one product (two Checkouts completed side by side).
+  admin.get("/subscriptions/duplicates", async (c) => c.json(await db.query(`select org_id, product,
+      array_agg(provider_subscription_id order by updated_at) as subscriptions
+    from subscriptions where status in ('active','trialing','past_due','unpaid')
+    group by org_id, product having count(*) > 1 order by org_id limit 200`)));
   admin.post("/payouts/retry", async (c) => c.json(await market.retryPendingBankPayouts(ctx)));
   admin.get("/payouts", async (c) => {
     const status = z.enum(market.PAYOUT_STATUSES).optional().parse(c.req.query("status") || undefined);

@@ -44,6 +44,12 @@ describe.skipIf(!url).each([{ perRequest: false }, { perRequest: true }])("on re
     const { apiKey, orgId } = su.body;
     await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_pg", orgId, planId: "scalvs_pro", status: "active", quantity: 1,
       periodStart: new Date(Date.now() - 86400_000).toISOString(), periodEnd: new Date(Date.now() + 29 * 86400_000).toISOString(), cancelAtPeriodEnd: false });
+    await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_pg_dupe", orgId, planId: "scalvs_pro", status: "active", quantity: 1,
+      periodStart: null, periodEnd: null, cancelAtPeriodEnd: false, occurredAt: "2020-01-01T00:00:00Z" });
+    const dupes = (await call("GET", "/v1/admin/subscriptions/duplicates", ADMIN)).body;
+    expect(dupes.find((d: any) => d.org_id === orgId)?.subscriptions.sort()).toEqual(["sub_pg", "sub_pg_dupe"]);
+    await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_pg_dupe", orgId, planId: "scalvs_pro", status: "canceled", quantity: 1,
+      periodStart: null, periodEnd: null, cancelAtPeriodEnd: false, occurredAt: "2020-01-02T00:00:00Z" });
     for (const k of ["a", "b", "a"]) expect((await call("POST", "/v1/usage", apiKey, { meter: "scalvs_agent_task", quantity: 1500, idempotencyKey: k })).status).toBe(200);
 
     const ent = (await call("GET", "/v1/me/entitlements", apiKey)).body;
