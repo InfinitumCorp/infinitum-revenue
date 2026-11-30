@@ -420,6 +420,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   });
   v1.post("/payouts", async (c) => c.json(await market.requestPayout(ctx, c.get("org"))));
 
+  v1.get("/referral-codes", async (c) => c.json(await contracts.referralStats(db, c.get("org").id)));
   v1.post("/referral-codes", async (c) => {
     const b = await body(c, z.object({ code: z.string() }));
     return c.json(await contracts.createReferralCode(db, c.get("org"), b.code), 201);

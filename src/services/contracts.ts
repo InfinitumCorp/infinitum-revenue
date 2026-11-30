@@ -234,6 +234,24 @@ export async function createReferralCode(db: Db, org: Org, code: string) {
 }
 
 /**
+ * A partner's codes with how many orgs signed up through each, how many of those are still in the
+ * commission window, and the partner's referral commission so far (net of reversals).
+ */
+export async function referralStats(db: Db, orgId: string) {
+  const codes = await db.query(`select r.code, r.commission_bps, r.months, r.created_at,
+      count(a.org_id)::int as signups,
+      count(a.org_id) filter (where a.created_at > now() - make_interval(months => r.months))::int as in_window
+    from referral_codes r left join referral_attributions a on a.code=r.code
+    where r.owner_org_id=$1 group by r.code order by r.created_at`, [orgId]);
+  const [c] = await db.query(`select
+      coalesce(sum(delta_cents) filter (where source='referral'),0)::bigint as earned,
+      coalesce(sum(delta_cents) filter (where source='reversal' and ref like 'referral:%'),0)::bigint as reversed
+    from earnings_ledger where org_id=$1`, [orgId]);
+  const earned = Number(c.earned), reversed = -Number(c.reversed);
+  return { codes, commission: { earnedCents: earned, reversedCents: reversed, netCents: earned - reversed } };
+}
+
+/**
  * Takes back the referral commission on a refunded or charged-back invoice, in proportion to
  * how much of it went back. Pass the cumulative amount refunded, or (for a lost dispute) the
  * amount added on top of whatever was reversed already. Idempotent per event; never reverses

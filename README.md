@@ -126,7 +126,7 @@ Every call that opens Stripe (`/subscriptions/checkout`, `/credits/checkout`, `/
 | `GET /v1/missions`, `GET /v1/missions/:id/submissions?status=` | The buyer's missions with submissions awaiting review, and one mission's submissions (asset title, description and hash, not the contributor) to review |
 | `GET /v1/me/assets`, `/v1/me/licences`, `/v1/me/submissions`, `/v1/earnings/history` | The org's own listings (listed, expired or withdrawn, with licences sold), licences bought, mission submissions, and earnings ledger |
 | `GET /v1/earnings`, `POST /v1/payout-account`, `POST /v1/payouts` | Contributor / partner earnings and payouts |
-| `POST /v1/referral-codes` | Create a partner code |
+| `POST /v1/referral-codes`, `GET /v1/referral-codes` | Create a partner code; list your codes with signups (all-time and still in the commission window) and your net referral commission |
 | `GET /v1/engagements` | Client view of engagements, milestones and retainers |
 | `GET /v1/me/licence-keys` | The org's signed on-prem / device licences with their state; the token is included while the licence is in force |
 | `POST /v1/licences/verify`, `GET /v1/licences/public-key` | Verify a signed licence (devices can verify offline with the public key) |

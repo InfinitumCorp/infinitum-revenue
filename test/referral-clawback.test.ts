@@ -68,3 +68,22 @@ describe("referral commission on refunded invoices", () => {
     expect(await total(partner.apiKey)).toBe(0);
   });
 });
+
+describe("partner view", () => {
+  it("shows each code's signups and the partner's net commission", async () => {
+    const { partner, customer } = await referredCustomer();
+    await call("POST", "/v1/referral-codes", partner.apiKey, { code: "QUIET" });
+    await call("POST", "/v1/signup", undefined, { name: "Old", referralCode: "PARTNER20" });
+    await db.query("update referral_attributions set created_at = now() - interval '13 months' where org_id <> $1", [customer.orgId]);
+    await webhook({ kind: "invoice.paid", invoiceId: "in_s", customerId: `cus_${customer.orgId}`, amountCents: 10000, metadata: {} });
+    await webhook({ kind: "charge.refunded", paymentIntentId: "pi_s", amountCents: 2500, invoice: { id: "in_s", paidCents: 10000 } });
+
+    const stats = await call("GET", "/v1/referral-codes", partner.apiKey);
+    expect(stats.codes).toEqual([
+      expect.objectContaining({ code: "PARTNER20", commission_bps: 2000, months: 12, signups: 2, in_window: 1 }),
+      expect.objectContaining({ code: "QUIET", signups: 0, in_window: 0 }),
+    ]);
+    expect(stats.commission).toEqual({ earnedCents: 2000, reversedCents: 500, netCents: 1500 });
+    expect((await call("GET", "/v1/referral-codes", customer.apiKey))).toEqual({ codes: [], commission: { earnedCents: 0, reversedCents: 0, netCents: 0 } });
+  });
+});
