@@ -175,6 +175,23 @@ describe("POST /v1/signup", () => {
     err.mockRestore();
   });
 
+  it("challenges Genesis Drop registrations the same way", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const register = (target: ReturnType<typeof createApp>, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) =>
+      target.request("/v1/drop/registrations", { method: "POST", headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify({ wallet: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", picks: ["FIRM"], ...extra }) });
+    const missing = await register(app);
+    expect(missing.status).toBe(400);
+    expect(((await missing.json()) as any).error.code).toBe("recaptcha_required");
+    expect((await register(app, { recaptchaToken: "nope" })).status).toBe(403);
+    const ok = await register(app, {}, { "x-recaptcha-token": "good" });
+    // Closed after the snapshot; either way it got past the challenge.
+    expect([200, 201, 409]).toContain(ok.status);
+    expect((await register(open)).status).not.toBe(400);
+    expect(calls.map((c) => new URLSearchParams(String(c.init?.body)).get("response"))).toEqual(["nope", "good"]);
+    err.mockRestore();
+  });
+
   it("does not consult reCAPTCHA for Stripe webhooks", async () => {
     const bad = await app.request("/v1/webhooks/payments", { method: "POST", headers: { "stripe-signature": "nope" }, body: "{}" });
     expect(bad.status).toBe(400);
