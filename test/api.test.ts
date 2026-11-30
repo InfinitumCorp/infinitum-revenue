@@ -292,9 +292,12 @@ describe("data marketplace", () => {
       "insert into earnings_ledger (id, org_id, delta_cents, source, ref, available_at) values ($1,$2,$3,'mission',$4, now() - interval '1 day')",
       ["ern_seed", seller.orgId, 5000, "seed"],
     );
-    pay.transfer = async () => { throw new Error("stripe down"); };
-    const res = await call("POST", "/v1/payouts", seller.apiKey);
-    expect(res.status).toBe(500);
+    pay.transfer = async () => { throw new Error("Your destination account needs to have the transfers capability enabled"); };
+    const errors = console.error; console.error = () => {};
+    const res = await call("POST", "/v1/payouts", seller.apiKey).finally(() => { console.error = errors; });
+    // A refusal is the contributor's to fix (usually unfinished onboarding), so it's a 409, not a 500.
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe("payout_failed");
     expect((await call("GET", "/v1/earnings", seller.apiKey)).body.availableCents).toBe(5000);
     const [row] = await db.query<{ status: string }>("select status from payouts where org_id=$1", [seller.orgId]);
     expect(row.status).toBe("failed");

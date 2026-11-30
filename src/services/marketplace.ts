@@ -349,8 +349,17 @@ export async function requestPayout(ctx: Ctx, org: Org) {
     // Settled by the on-chain settlement worker (USDC/product token via FIRM Wallet); stays 'pending' until it confirms.
     return { ...payout, status: "pending" };
   }
-  const status = await sendBankTransfer(ctx, { id: payout.id, orgId: org.id, amountCents: payout.amountCents }, acct.provider_account_id);
-  return { ...payout, status };
+  try {
+    const status = await sendBankTransfer(ctx, { id: payout.id, orgId: org.id, amountCents: payout.amountCents }, acct.provider_account_id);
+    return { ...payout, status };
+  } catch (err) {
+    // Stripe refused the transfer outright (most often: payout onboarding isn't finished). The payout
+    // is failed and the earnings are available again, so tell the contributor rather than answer 500.
+    const [p] = await ctx.db.query("select status from payouts where id=$1", [payout.id]);
+    if (p?.status !== "failed") throw err;
+    console.error("payout refused", payout.id, err);
+    return fail(409, "payout_failed", "The bank transfer was refused. Finish setting up your payout account and try again; your earnings are still available.");
+  }
 }
 
 /**
