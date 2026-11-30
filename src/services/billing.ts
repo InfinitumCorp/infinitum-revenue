@@ -29,9 +29,66 @@ export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kin
 }
 
 export async function orgForApiKey(db: Db, key: string): Promise<Org | null> {
-  const [row] = await db.query<Org>(
-    `select o.* from api_keys k join orgs o on o.id=k.org_id where k.key_hash=$1 and k.revoked_at is null`, [hashKey(key)]);
-  return row ?? null;
+  return (await apiKeyAuth(db, key))?.org ?? null;
+}
+
+export type KeyRole = "admin" | "member";
+
+/** The org and the key itself (id and role) for a live API key; null for anything else. */
+export async function apiKeyAuth(db: Db, key: string): Promise<{ org: Org; keyId: string; role: KeyRole } | null> {
+  if (!key.startsWith("ik_")) return null;
+  const [row] = await db.query(
+    `select o.*, k.id as api_key_id, k.role as api_key_role from api_keys k join orgs o on o.id=k.org_id
+     where k.key_hash=$1 and k.revoked_at is null`, [hashKey(key)]);
+  if (!row) return null;
+  const { api_key_id, api_key_role, ...org } = row;
+  return { org: org as Org, keyId: api_key_id, role: api_key_role };
+}
+
+// ------------------------------------------------------------- API keys
+
+/** Most live keys one org may hold; enough for one per product backend and environment. */
+export const MAX_LIVE_KEYS = 20;
+
+export const listApiKeys = (db: Db, orgId: string) =>
+  db.query(`select id, role, created_at, revoked_at from api_keys where org_id=$1
+    order by revoked_at is not null, created_at desc limit 100`, [orgId]);
+
+/** A new key for the org. The secret is returned once and only its hash is stored. */
+export async function createApiKey(db: Db, org: Org, role: KeyRole, actor: string) {
+  return db.tx(async (tx) => {
+    await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`keys:${org.id}`]);
+    const [n] = await tx.query("select count(*)::int as n from api_keys where org_id=$1 and revoked_at is null", [org.id]);
+    if (n.n >= MAX_LIVE_KEYS) fail(409, "too_many_keys", `An organisation can hold at most ${MAX_LIVE_KEYS} live keys; revoke one first`);
+    const apiKey = `ik_${randomBytes(24).toString("base64url")}`;
+    const id = newId("key");
+    const [row] = await tx.query("insert into api_keys (id, org_id, key_hash, role) values ($1,$2,$3,$4) returning id, role, created_at",
+      [id, org.id, hashKey(apiKey), role]);
+    await audit(tx, org.id, actor, "api_key.created", { keyId: id, role });
+    return { ...row, apiKey };
+  });
+}
+
+/**
+ * Revokes one of the org's keys. The last live admin key can't be revoked unless the org can
+ * still sign in another way (a linked Cumulus ID), so nobody locks themselves out.
+ */
+export async function revokeApiKey(db: Db, org: Org, keyId: string, actor: string) {
+  return db.tx(async (tx) => {
+    await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`keys:${org.id}`]);
+    const [k] = await tx.query("select * from api_keys where id=$1 and org_id=$2", [keyId, org.id]);
+    if (!k) fail(404, "key_not_found", "API key not found");
+    if (k.revoked_at) return { id: k.id, revoked: true, revokedAt: k.revoked_at };
+    if (k.role === "admin") {
+      const [others] = await tx.query("select count(*)::int as n from api_keys where org_id=$1 and role='admin' and revoked_at is null and id<>$2",
+        [org.id, keyId]);
+      const [cid] = await tx.query("select 1 from cid_links where org_id=$1", [org.id]);
+      if (others.n === 0 && !cid) fail(409, "last_admin_key", "Create another admin key before revoking the last one");
+    }
+    const [row] = await tx.query("update api_keys set revoked_at=now() where id=$1 returning revoked_at", [keyId]);
+    await audit(tx, org.id, actor, "api_key.revoked", { keyId });
+    return { id: keyId, revoked: true, revokedAt: row.revoked_at };
+  });
 }
 
 /**

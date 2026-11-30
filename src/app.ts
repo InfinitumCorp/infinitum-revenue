@@ -17,7 +17,9 @@ import * as drop from "./services/drop.js";
 import { geoMiddleware } from "./geo/hook.js";
 import { looksLikeJwt } from "./cid.js";
 
-type Env = { Variables: { org: billing.Org } };
+/** How the caller signed in: an org API key (with its role), a Cumulus ID token, or the billing hub's partner key. */
+type Auth = { via: "api_key"; keyId: string; role: billing.KeyRole } | { via: "cumulus_id" } | { via: "partner" };
+type Env = { Variables: { org: billing.Org; auth: Auth } };
 
 const kind = z.enum(["individual", "business", "government", "military"]);
 const product = z.enum(PRODUCTS);
@@ -57,17 +59,20 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
 
   const requireOrg = async (c: Context<Env>, next: Next) => {
     const token = bearer(c);
-    let org = await billing.orgForApiKey(db, token);
+    const key = await billing.apiKeyAuth(db, token);
+    let org = key?.org ?? null;
+    let auth: Auth | null = key ? { via: "api_key", keyId: key.keyId, role: key.role } : null;
     // The billing hub, acting for one Cumulus ID (server to server, partner key).
     const sub = org ? null : partnerCid(c, token);
-    if (sub) org = await billing.orgForCid(ctx, { sub });
+    if (sub) { org = await billing.orgForCid(ctx, { sub }); auth = { via: "partner" }; }
     // Product apps may send the signed-in user's Cumulus ID access token instead of an org API key.
     if (!org && ctx.cid && looksLikeJwt(token)) {
       const claims = await ctx.cid(token).catch((e) => { console.error(e); return null; });
-      if (claims) org = await billing.orgForCid(ctx, claims);
+      if (claims) { org = await billing.orgForCid(ctx, claims); auth = { via: "cumulus_id" }; }
     }
     if (!org) fail(401, "unauthorized", "Valid API key or Cumulus ID token required");
     c.set("org", org!);
+    c.set("auth", auth!);
     await next();
   };
 
@@ -84,7 +89,7 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
   // Only allow-listed https origins get CORS; admin and webhook routes never do.
   const productCors = cors({
     origin: (origin) => (billing.isAllowedOrigin(ctx, origin) ? origin : null),
-    allowHeaders: ["authorization", "content-type", "x-recaptcha-token"], allowMethods: ["GET", "POST", "OPTIONS"], maxAge: 600,
+    allowHeaders: ["authorization", "content-type", "x-recaptcha-token"], allowMethods: ["GET", "POST", "DELETE", "OPTIONS"], maxAge: 600,
   });
   app.use("/v1/*", async (c, next) => {
     const p = c.req.path;
@@ -247,6 +252,28 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     const sub = partnerCid(c, c.req.header("x-cid-partner-key") ?? "");
     if (!sub) fail(403, "forbidden", "Partner key required");
     return c.json(await billing.linkOrgToCid(db, c.get("org"), sub!));
+  });
+
+  // API keys: rotate or revoke without asking support. Only admin keys or the signed-in owner manage them.
+  const keyManager = (c: Context<Env>) => {
+    const a = c.get("auth");
+    if (a.via === "api_key" && a.role !== "admin") fail(403, "admin_key_required", "Only an admin key can manage API keys");
+    return a.via === "api_key" ? `key:${a.keyId}` : a.via;
+  };
+  v1.get("/me/api-keys", async (c) => {
+    keyManager(c);
+    const a = c.get("auth");
+    const keys = await billing.listApiKeys(db, c.get("org").id);
+    return c.json(keys.map((k) => ({ ...k, current: a.via === "api_key" && a.keyId === k.id })));
+  });
+  v1.post("/me/api-keys", async (c) => {
+    const actor = keyManager(c);
+    const b = await body(c, z.object({ role: z.enum(["admin", "member"]).default("admin") }));
+    return c.json(await billing.createApiKey(db, c.get("org"), b.role, actor), 201);
+  });
+  v1.delete("/me/api-keys/:id", async (c) => {
+    const actor = keyManager(c);
+    return c.json(await billing.revokeApiKey(db, c.get("org"), c.req.param("id"), actor));
   });
 
   v1.post("/me/org", async (c) => {

@@ -108,6 +108,7 @@ Every call that opens Stripe (`/subscriptions/checkout`, `/credits/checkout`, `/
 | `POST /v1/drop/registrations` | Public. Register a Solana address (`wallet`, `picks`) → early-viewer number and tier; re-registering keeps the number. 5 new wallets per IP per day; closes at the snapshot |
 | `GET /v1/drop/wallets/:wallet` | Public. A registered wallet's number, tier and picks |
 | `POST /v1/me/org` | Rename the org or switch it between `individual` and `business` (needed for business-only plans) |
+| `GET /v1/me/api-keys`, `POST /v1/me/api-keys`, `DELETE /v1/me/api-keys/:id` | List, create (`role`: `admin` or `member`; the secret is shown once) and revoke the org's keys. Admin keys, a Cumulus ID token or the billing hub only. The last admin key can't be revoked unless the org has a linked Cumulus ID; at most 20 live keys |
 | `GET /v1/me/entitlements` | Plan, features, allowance used per product, credit balance |
 | `POST /v1/subscriptions/checkout` | Checkout URL for a plan (`planId`, `quantity` for seats) |
 | `POST /v1/billing/portal` | Stripe customer portal (upgrade, cancel, payment method) |
