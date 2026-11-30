@@ -138,6 +138,8 @@ export const openMissions = (db: Db, product: string) =>
 export async function submitToMission(db: Db, contributor: Org, missionId: string, assetId: string) {
   const [m] = await db.query("select * from missions where id=$1 and status='open'", [missionId]);
   if (!m) fail(404, "mission_unavailable", "Mission is not open");
+  // Paying yourself a reward out of a card payment you can later charge back is a cash-out, not a sale.
+  if (m.buyer_org_id === contributor.id) fail(400, "own_mission", "Cannot submit to your own mission");
   const [a] = await db.query(`select a.* from data_assets a where a.id=$1 and a.contributor_org_id=$2 and ${LIVE_ASSET}`, [assetId, contributor.id]);
   if (!a) fail(404, "asset_unavailable", "Asset not found or not listed");
   if (a.product !== m.product || !a.permitted_uses.includes(m.permitted_use))

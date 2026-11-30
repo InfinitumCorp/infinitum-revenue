@@ -228,6 +228,18 @@ describe("data marketplace", () => {
     expect(pay.calls.find((x) => x.op === "refund")!.args).toMatchObject({ paymentIntentId: "pi_mission", amountCents: 1800 });
   });
 
+  it("won't let a buyer submit to their own mission", async () => {
+    const buyer = await signup("SelfDeal", "business");
+    const m = await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "Mine", brief: "B",
+      permittedUse: "accessibility_mapping", rewardCents: 1000, slots: 1 });
+    await webhook({ kind: "checkout.completed", sessionId: "cs", paymentIntentId: "pi_self", purpose: "mission", ref: m.body.missionId, orgId: buyer.orgId, amountCents: 1200 } as any);
+    await call("POST", "/v1/consents", buyer.apiKey, { product: "hrvst" });
+    const a = await call("POST", "/v1/marketplace/assets", buyer.apiKey, { product: "hrvst", title: "Own", permittedUses: ["accessibility_mapping"], priceCents: 500, contentHash: "sha256:" + "e".repeat(64) });
+    const s = await call("POST", `/v1/missions/${m.body.missionId}/submissions`, buyer.apiKey, { assetId: a.body.id });
+    expect(s.status).toBe(400);
+    expect(s.body.error.code).toBe("own_mission");
+  });
+
   it("won't pay a reward from a mission whose budget was refunded on cancel", async () => {
     const buyer = await signup("Metro", "government");
     const seller = await signup("Lens", "individual");
