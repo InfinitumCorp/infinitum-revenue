@@ -68,3 +68,23 @@ export async function applyRefund(db: Db, a: { paymentIntentId: string; cumulati
   await audit(db, p.org_id, "payments", "refund.applied", detail);
   return { applied: true, ...detail };
 }
+
+/**
+ * A refund or lost dispute on a payment that paid one of our invoices rather than a Checkout
+ * (milestones, late overage). Refunded in full, the invoice stops counting as paid; a partial
+ * refund is only recorded. Pass the cumulative amount refunded.
+ */
+export async function applyInvoiceRefund(db: Db, a: { invoiceId: string; paidCents: number; cumulativeCents: number }) {
+  const full = a.paidCents > 0 && a.cumulativeCents >= a.paidCents;
+  const [m] = await db.query(`select m.id, e.org_id from milestones m join engagements e on e.id=m.engagement_id
+    where m.provider_invoice_id=$1`, [a.invoiceId]);
+  const o = m ? undefined : (await db.query("select id, org_id from overage_invoices where provider_invoice_id=$1", [a.invoiceId]))[0];
+  const row = m ?? o;
+  if (!row) return null;
+  const hit = { kind: m ? "milestone" : "overage_invoice", table: m ? "milestones" : "overage_invoices", id: row.id as string, org_id: row.org_id as string };
+  const changed = full
+    ? (await db.query(`update ${hit.table} set status='refunded' where id=$1 and status='paid' returning id`, [hit.id])).length > 0
+    : false;
+  await audit(db, hit.org_id, "payments", `${hit.kind}.refunded`, { id: hit.id, invoiceId: a.invoiceId, refundedCents: a.cumulativeCents, full });
+  return { [hit.kind === "milestone" ? "milestoneId" : "overageInvoiceId"]: hit.id, full, statusChanged: changed };
+}

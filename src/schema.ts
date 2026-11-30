@@ -307,3 +307,14 @@ create table if not exists overage_invoices (
 alter table usage_events add column if not exists overage_invoice_id text references overage_invoices(id);
 create index if not exists usage_events_overage_invoice_idx on usage_events(overage_invoice_id);
 `;
+
+/**
+ * Invoice refunds (30 Nov 2026): a milestone or late-overage invoice refunded in full is marked
+ * refunded, so it stops counting as paid revenue.
+ */
+export const INVOICE_REFUNDS_SQL = String.raw`
+alter table milestones drop constraint if exists milestones_status_check;
+alter table milestones add constraint milestones_status_check check (status in ('pending','invoiced','paid','void','refunded'));
+alter table overage_invoices drop constraint if exists overage_invoices_status_check;
+alter table overage_invoices add constraint overage_invoices_status_check check (status in ('pending','sent','paid','refunded'));
+`;

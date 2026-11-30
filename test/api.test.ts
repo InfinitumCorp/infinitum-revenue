@@ -423,6 +423,40 @@ describe("contracts, licences, referrals", () => {
 });
 
 describe("refunds and disputes", () => {
+  it("takes a refunded milestone invoice out of paid revenue, only when refunded in full", async () => {
+    const corp = await signup("Refundee");
+    const e = (await call("POST", "/v1/admin/engagements", ADMIN, { orgId: corp.orgId, practice: "it_consulting", title: "Audit",
+      milestones: [{ title: "Report", amountCents: 80000 }] })).body;
+    const ms = e.milestones[0];
+    const inv = (await call("POST", `/v1/admin/milestones/${ms.id}/invoice`, ADMIN)).body;
+    await webhook({ kind: "invoice.paid", invoiceId: inv.id, customerId: `cus_${corp.orgId}`, amountCents: 80000, metadata: { milestone_id: ms.id } } as any);
+    const paid = async () => (await call("GET", "/v1/admin/reports/revenue", ADMIN)).body.services.paid;
+    expect(await paid()).toBe(80000);
+
+    const invoice = { id: inv.id, paidCents: 80000 };
+    const partial = await webhook({ kind: "charge.refunded", paymentIntentId: "pi_inv", amountCents: 30000, invoice } as any);
+    expect(partial.invoice).toMatchObject({ milestoneId: ms.id, full: false, statusChanged: false });
+    expect(await paid()).toBe(80000);
+    const full = await webhook({ kind: "charge.refunded", paymentIntentId: "pi_inv", amountCents: 80000, invoice } as any);
+    expect(full.invoice).toMatchObject({ milestoneId: ms.id, full: true, statusChanged: true });
+    expect(await paid()).toBe(0);
+    expect((await call("GET", "/v1/engagements", corp.apiKey)).body[0].milestones[0].status).toBe("refunded");
+    // An invoice that isn't ours is left alone.
+    expect((await webhook({ kind: "charge.refunded", paymentIntentId: "pi_x", amountCents: 100, invoice: { id: "in_other", paidCents: 100 } } as any)).invoice).toBeUndefined();
+  });
+
+  it("marks a late-overage invoice refunded when its charge is lost in a dispute", async () => {
+    const { orgId } = await signup("Disputer");
+    await db.query(`insert into usage_events (id, org_id, meter, quantity, billed_as, cost_cents, idempotency_key, occurred_at)
+      values ('use_d',$1,'scalvs_agent_task',300,'overage',600,'d', now() - interval '40 days')`, [orgId]);
+    const run = (await call("POST", "/v1/admin/usage/invoice-expired", ADMIN)).body;
+    const { id, providerInvoiceId } = run.invoices[0];
+    await webhook({ kind: "invoice.paid", invoiceId: providerInvoiceId, customerId: `cus_${orgId}`, amountCents: 600, metadata: { overage_invoice_id: id } } as any);
+    const lost = await webhook({ kind: "dispute.lost", paymentIntentId: "pi_ovd", amountCents: 600, invoice: { id: providerInvoiceId, paidCents: 600 } } as any);
+    expect(lost.invoice).toMatchObject({ overageInvoiceId: id, full: true, statusChanged: true });
+    expect((await db.query("select status from overage_invoices where id=$1", [id]))[0].status).toBe("refunded");
+  });
+
   it("reverses the contributor share and ends the licence on a full refund, exactly once", async () => {
     const seller = await signup("S", "individual");
     const buyer = await signup("B");

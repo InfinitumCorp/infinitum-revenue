@@ -5,7 +5,7 @@ import { applyCreditTopup, markOverageInvoicePaid, upsertSubscription } from "./
 import { markOrderBalancePaid, markOrderCheckoutPaid } from "./commerce.js";
 import { activateLicence, fundMission } from "./marketplace.js";
 import { applyReferralCommission, markMilestonePaid, reverseReferralCommission } from "./contracts.js";
-import { applyRefund, recordPayment } from "./refunds.js";
+import { applyInvoiceRefund, applyRefund, recordPayment } from "./refunds.js";
 
 export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
   return ctx.db.tx(async (db) => {
@@ -50,17 +50,22 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
         break;
       case "charge.refunded": {
         const refund = await applyRefund(db, { paymentIntentId: e.paymentIntentId, cumulativeCents: e.amountCents, eventId: e.eventId });
+        const invoice = e.invoice && !refund.applied && refund.reason === "unmatched"
+          ? await applyInvoiceRefund(db, { invoiceId: e.invoice.id, paidCents: e.invoice.paidCents, cumulativeCents: e.amountCents }) : null;
         const referral = e.invoice ? await reverseReferralCommission(db,
           { invoiceId: e.invoice.id, paidCents: e.invoice.paidCents, cumulativeCents: e.amountCents, eventId: e.eventId }) : null;
-        return { duplicate: false, refund, ...(referral ? { referral } : {}) };
+        return { duplicate: false, refund, ...(invoice ? { invoice } : {}), ...(referral ? { referral } : {}) };
       }
       case "dispute.lost": {
         const [p] = await db.query("select refunded_cents from payments where payment_intent_id=$1", [e.paymentIntentId]);
         const cumulative = Number(p?.refunded_cents ?? 0) + e.amountCents;
         const refund = await applyRefund(db, { paymentIntentId: e.paymentIntentId, cumulativeCents: cumulative, eventId: e.eventId });
+        // A charge can't be disputed for more than what's left of it, so the disputed amount is what's lost on top of prior refunds.
+        const invoice = e.invoice && !refund.applied && refund.reason === "unmatched"
+          ? await applyInvoiceRefund(db, { invoiceId: e.invoice.id, paidCents: e.invoice.paidCents, cumulativeCents: e.amountCents }) : null;
         const referral = e.invoice ? await reverseReferralCommission(db,
           { invoiceId: e.invoice.id, paidCents: e.invoice.paidCents, additionalCents: e.amountCents, eventId: e.eventId }) : null;
-        return { duplicate: false, refund, ...(referral ? { referral } : {}) };
+        return { duplicate: false, refund, ...(invoice ? { invoice } : {}), ...(referral ? { referral } : {}) };
       }
     }
     return { duplicate: false };
