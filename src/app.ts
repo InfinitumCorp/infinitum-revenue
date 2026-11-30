@@ -201,6 +201,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
       days: z.number().int().min(1).max(3650), deviceFingerprint: z.string().optional() }));
     return c.json(await contracts.issueLicence(ctx, b), 201);
   });
+  admin.get("/orgs/:id/licences", async (c) => c.json(await contracts.orgLicenceKeys(db, (await billing.getOrg(db, c.req.param("id"))).id)));
   admin.delete("/licences/:id", async (c) => c.json({ revoked: (await contracts.revokeLicence(db, c.req.param("id"))).length === 1 }));
 
   admin.get("/orgs", async (c) => {
@@ -397,6 +398,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   });
 
   v1.get("/engagements", async (c) => c.json(await contracts.listEngagements(db, c.get("org").id)));
+  v1.get("/me/licence-keys", async (c) => c.json(await contracts.orgLicenceKeys(db, c.get("org").id)));
 
   app.route("/v1", v1);
 

@@ -374,6 +374,28 @@ describe("contracts, licences, referrals", () => {
     expect(support.orders).toEqual([]);
   });
 
+  it("lets the org fetch its own licence tokens while they are in force", async () => {
+    const o = await signup("Racks");
+    const other = await signup("Nosy");
+    const keep = (await call("POST", "/v1/admin/licences", ADMIN, { orgId: o.orgId, product: "throne", edition: "rack_onprem", seats: 5, days: 30 })).body;
+    const gone = (await call("POST", "/v1/admin/licences", ADMIN, { orgId: o.orgId, product: "throne", edition: "rack_onprem", seats: 1, days: 30 })).body;
+    await call("DELETE", `/v1/admin/licences/${gone.licenceId}`, ADMIN);
+    const old = (await call("POST", "/v1/admin/licences", ADMIN, { orgId: o.orgId, product: "throne", edition: "rack_onprem", seats: 1, days: 1 })).body;
+    await db.query("update licence_keys set expires_at = now() - interval '1 day' where id=$1", [old.licenceId]);
+
+    const mine = (await call("GET", "/v1/me/licence-keys", o.apiKey)).body;
+    const byId = Object.fromEntries(mine.map((k: any) => [k.id, k]));
+    expect(byId[keep.licenceId]).toMatchObject({ status: "active", seats: 5, token: keep.token });
+    expect(byId[gone.licenceId].status).toBe("revoked");
+    expect(byId[gone.licenceId].token).toBeUndefined();
+    expect(byId[old.licenceId]).toMatchObject({ status: "expired" });
+    expect(byId[old.licenceId].token).toBeUndefined();
+    expect((await call("POST", "/v1/licences/verify", undefined, { token: byId[keep.licenceId].token })).body.valid).toBe(true);
+    expect((await call("GET", "/v1/me/licence-keys", other.apiKey)).body).toEqual([]);
+    expect((await call("GET", `/v1/admin/orgs/${o.orgId}/licences`, ADMIN)).body).toHaveLength(3);
+    expect((await call("GET", `/v1/admin/orgs/${o.orgId}/licences`, o.apiKey)).status).toBe(401);
+  });
+
   it("issues verifiable licences and detects tampering and revocation", async () => {
     const o = await signup("DC");
     const l = await call("POST", "/v1/admin/licences", ADMIN, { orgId: o.orgId, product: "throne", edition: "rack_onprem", seats: 50, days: 365 });

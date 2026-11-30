@@ -143,6 +143,16 @@ export async function verifyLicence(ctx: Ctx, token: string) {
   return { valid: true, payload };
 }
 
+/**
+ * The org's signed licences, newest first. Tokens are included only for licences still in force,
+ * so device software can be activated from the app; revoked and expired ones show their state.
+ */
+export const orgLicenceKeys = async (db: Db, orgId: string) =>
+  (await db.query(`select id, product, edition, seats, device_fingerprint, expires_at, revoked_at, created_at, token,
+      case when revoked_at is not null then 'revoked' when expires_at <= now() then 'expired' else 'active' end as status
+    from licence_keys where org_id=$1 order by created_at desc limit 200`, [orgId]))
+    .map(({ token, ...k }) => (k.status === "active" ? { ...k, token } : k));
+
 export const revokeLicence = (db: Db, id: string) =>
   db.query("update licence_keys set revoked_at=now() where id=$1 and revoked_at is null returning id", [id]);
 
