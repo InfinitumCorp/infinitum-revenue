@@ -121,6 +121,8 @@ Every call that opens Stripe (`/subscriptions/checkout`, `/credits/checkout`, `/
 | `POST /v1/marketplace/assets/:id/licence` | Buy a licence for a permitted use |
 | `POST /v1/missions`, `GET /v1/marketplace/:product/missions` | Post / browse buyer-funded missions |
 | `POST /v1/missions/:id/submissions`, `POST /v1/submissions/:id/review`, `POST /v1/missions/:id/cancel` | Mission workflow |
+| `GET /v1/missions`, `GET /v1/missions/:id/submissions?status=` | The buyer's missions with submissions awaiting review, and one mission's submissions (asset title, description and hash, not the contributor) to review |
+| `GET /v1/me/assets`, `/v1/me/licences`, `/v1/me/submissions`, `/v1/earnings/history` | The org's own listings (listed, expired or withdrawn, with licences sold), licences bought, mission submissions, and earnings ledger |
 | `GET /v1/earnings`, `POST /v1/payout-account`, `POST /v1/payouts` | Contributor / partner earnings and payouts |
 | `POST /v1/referral-codes` | Create a partner code |
 | `GET /v1/engagements` | Client view of engagements and milestones |

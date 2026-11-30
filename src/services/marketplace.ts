@@ -206,6 +206,52 @@ export async function cancelMission(ctx: Ctx, buyer: Org, missionId: string) {
   return { missionId, refundDueCents: refundDue, refundId, refundIssued: refundId !== null || refundDue === 0 };
 }
 
+// ------------------------------------------------------------- the org's own marketplace records
+
+/** Assets the org has listed, including withdrawn and expired ones, with how many licences each sold. */
+export const myAssets = (db: Db, orgId: string) =>
+  db.query(`select a.id, a.product, a.title, a.description, a.permitted_uses, a.price_cents, a.content_hash, a.expires_at, a.created_at,
+      case when a.status='withdrawn' or exists (select 1 from consents c where c.id=a.consent_id and c.withdrawn_at is not null) then 'withdrawn'
+           when a.expires_at is not null and a.expires_at <= now() then 'expired' else 'listed' end as status,
+      (select count(*)::int from asset_licences l where l.asset_id=a.id and l.status='active') as licences_sold
+    from data_assets a where a.contributor_org_id=$1 order by a.created_at desc limit 500`, [orgId]);
+
+/** Licences the org bought (by checkout or through a mission), newest first. */
+export const myLicences = (db: Db, orgId: string) =>
+  db.query(`select l.id, l.asset_id, a.product, a.title, a.content_hash, l.permitted_use, l.gross_cents, l.status, l.created_at
+    from asset_licences l join data_assets a on a.id=l.asset_id
+    where l.buyer_org_id=$1 order by l.created_at desc limit 500`, [orgId]);
+
+/** Missions the org posted, with submission counts by status. */
+export const myMissions = (db: Db, orgId: string) =>
+  db.query(`select m.id, m.product, m.title, m.brief, m.permitted_use, m.reward_cents, m.slots, m.slots_filled, m.fee_cents, m.status, m.created_at,
+      (select count(*)::int from mission_submissions s where s.mission_id=m.id and s.status='submitted') as awaiting_review,
+      (select count(*)::int from mission_submissions s where s.mission_id=m.id) as submissions
+    from missions m where m.buyer_org_id=$1 order by m.created_at desc limit 500`, [orgId]);
+
+/**
+ * Submissions to one of the buyer's missions, for review. The asset is described so the buyer can
+ * judge it; the contributor's identity is not shared.
+ */
+export async function missionSubmissions(db: Db, buyer: Org, missionId: string, status?: string) {
+  const [m] = await db.query("select id from missions where id=$1 and buyer_org_id=$2", [missionId, buyer.id]);
+  if (!m) fail(404, "mission_not_found", "Mission not found");
+  return db.query(`select s.id, s.status, s.created_at, a.id as asset_id, a.title, a.description, a.content_hash
+    from mission_submissions s join data_assets a on a.id=s.asset_id
+    where s.mission_id=$1 and ($2::text is null or s.status=$2) order by s.created_at limit 1000`, [missionId, status ?? null]);
+}
+
+/** The contributor's own submissions and how they were reviewed. */
+export const mySubmissions = (db: Db, orgId: string) =>
+  db.query(`select s.id, s.mission_id, m.title as mission_title, m.reward_cents, s.asset_id, s.status, s.created_at
+    from mission_submissions s join missions m on m.id=s.mission_id
+    where s.contributor_org_id=$1 order by s.created_at desc limit 500`, [orgId]);
+
+/** Earnings history: every credit, payout and reversal, newest first. */
+export const earningsHistory = (db: Db, orgId: string) =>
+  db.query(`select id, delta_cents, source, ref, available_at, created_at from earnings_ledger
+    where org_id=$1 order by created_at desc, id limit 500`, [orgId]);
+
 // ------------------------------------------------------------- earnings & payouts
 
 async function credit(db: Db, orgId: string, cents: number, source: string, ref: string, holdDays: number) {

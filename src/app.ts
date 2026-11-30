@@ -349,6 +349,16 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   });
   v1.post("/missions/:id/cancel", async (c) => c.json(await market.cancelMission(ctx, c.get("org"), c.req.param("id"))));
 
+  // The org's own marketplace records, for the product apps' dashboards.
+  const submissionStatus = z.enum(["submitted", "accepted", "rejected"]).optional();
+  v1.get("/missions", async (c) => c.json(await market.myMissions(db, c.get("org").id)));
+  v1.get("/missions/:id/submissions", async (c) => c.json(await market.missionSubmissions(db, c.get("org"), c.req.param("id"),
+    submissionStatus.parse(c.req.query("status") || undefined))));
+  v1.get("/me/assets", async (c) => c.json(await market.myAssets(db, c.get("org").id)));
+  v1.get("/me/licences", async (c) => c.json(await market.myLicences(db, c.get("org").id)));
+  v1.get("/me/submissions", async (c) => c.json(await market.mySubmissions(db, c.get("org").id)));
+  v1.get("/earnings/history", async (c) => c.json(await market.earningsHistory(db, c.get("org").id)));
+
   v1.get("/earnings", async (c) => c.json(await market.earningsBalance(db, c.get("org").id)));
   v1.post("/payout-account", async (c) => {
     const b = await body(c, z.object({ method: z.enum(["bank", "token"]), walletAddress: z.string().optional(), network: z.string().optional(), returnUrl: returnUrlField }));
