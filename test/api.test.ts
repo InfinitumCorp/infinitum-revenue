@@ -213,6 +213,10 @@ describe("subscriptions", () => {
     expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "eidetic_enterprise" })).body.error.code).toBe("approval_required");
     await call("POST", `/v1/admin/orgs/${orgId}/approve`, ADMIN, { products: ["eidetic"] });
     expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "eidetic_enterprise" })).status).toBe(200);
+    expect((await call("POST", `/v1/admin/orgs/${orgId}/unapprove`, ADMIN, { products: ["eidetic"] })).body.approved_products).toEqual([]);
+    expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "eidetic_enterprise" })).body.error.code).toBe("approval_required");
+    expect((await call("POST", "/v1/admin/orgs/org_nope/unapprove", ADMIN, { products: ["eidetic"] })).status).toBe(404);
+    await call("POST", `/v1/admin/orgs/${orgId}/approve`, ADMIN, { products: ["eidetic"] });
     expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "odin_suite" })).body.error.code).toBe("plan_not_available");
     const person = await signup("Bob", "individual");
     expect((await call("POST", "/v1/subscriptions/checkout", person.apiKey, { planId: "spectre_starter" })).status).toBe(403);

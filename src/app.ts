@@ -2,7 +2,7 @@ import { Hono, type Context, type Next } from "hono";
 import { cors } from "hono/cors";
 import { timingSafeEqual } from "node:crypto";
 import { z, ZodError } from "zod";
-import { AppError, fail, type Ctx } from "./context.js";
+import { AppError, audit, fail, type Ctx } from "./context.js";
 import { paymentNotice } from "./aws.js";
 import { clientIp, recaptchaToken, verifyRecaptcha } from "./recaptcha.js";
 import { CREDIT_PACKS, HARDWARE, MARKETPLACES, METERS, PRODUCTS } from "./catalog.js";
@@ -182,6 +182,16 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     const [o] = await db.query(`update orgs set approved_products = (select array(select distinct unnest(approved_products || $2::text[])))
       where id=$1 returning id, approved_products`, [c.req.param("id"), b.products]);
     return o ? c.json(o) : fail(404, "org_not_found", "Organisation not found");
+  });
+  // Withdraw an approval (KYB lapsed or failed review). Live subscriptions are left for the operator to
+  // cancel in Stripe; this only stops new purchases.
+  admin.post("/orgs/:id/unapprove", async (c) => {
+    const b = await body(c, z.object({ products: z.array(product).min(1) }));
+    const [o] = await db.query(`update orgs set approved_products = (select coalesce(array_agg(p), '{}') from unnest(approved_products) p where p <> all($2::text[]))
+      where id=$1 returning id, approved_products`, [c.req.param("id"), b.products]);
+    if (!o) fail(404, "org_not_found", "Organisation not found");
+    await audit(db, o.id, "admin", "org.unapproved", { products: b.products });
+    return c.json(o);
   });
   admin.post("/orgs/:id/verify-defense", async (c) => {
     const [o] = await db.query("update orgs set verified_defense=true where id=$1 and kind='military' returning id, verified_defense", [c.req.param("id")]);
