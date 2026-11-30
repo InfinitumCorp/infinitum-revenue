@@ -72,6 +72,7 @@ describe("StripePayments.parseWebhook", () => {
       status: "active", quantity: 3, cancelAtPeriodEnd: true });
     if (e.kind !== "subscription.updated") throw new Error();
     expect(e.periodStart?.toISOString()).toBe(new Date(1_700_000_000_000).toISOString());
+    expect(e.occurredAt instanceof Date && Math.abs(e.occurredAt.getTime() - Date.now()) < 60_000).toBe(true);
     expect((await parse("customer.subscription.deleted", sub))).toMatchObject({ status: "canceled" });
   });
 

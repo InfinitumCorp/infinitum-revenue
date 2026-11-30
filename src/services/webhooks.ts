@@ -14,7 +14,7 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
 
     switch (e.kind) {
       case "subscription.updated":
-        await upsertSubscription(db, e);
+        if (!(await upsertSubscription(db, e))) return { duplicate: false, stale: true };
         break;
       case "checkout.completed":
         await recordPayment(db, e);
@@ -32,7 +32,9 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
       }
       case "invoice.failed":
         if (e.providerSubscriptionId)
-          await db.query("update subscriptions set status='past_due', updated_at=now() where provider_subscription_id=$1", [e.providerSubscriptionId]);
+          // Only a live subscription falls behind; a late failure must not revive a canceled one.
+          await db.query(`update subscriptions set status='past_due', updated_at=now()
+            where provider_subscription_id=$1 and status in ('active','trialing')`, [e.providerSubscriptionId]);
         break;
       case "charge.refunded": {
         const refund = await applyRefund(db, { paymentIntentId: e.paymentIntentId, cumulativeCents: e.amountCents, eventId: e.eventId });

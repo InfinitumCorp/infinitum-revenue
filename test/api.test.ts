@@ -114,6 +114,43 @@ describe("subscriptions", () => {
     expect(report.body.recurring.byProduct.scalvs).toBe(2900);
   });
 
+  it("applies subscription events in the order Stripe created them, not the order they arrive", async () => {
+    const { apiKey, orgId } = await signup("LateMail");
+    const base = { kind: "subscription.updated", providerSubscriptionId: "sub_ooo", orgId, planId: "scalvs_pro", quantity: 1,
+      periodStart: new Date(Date.now() - 864e5), periodEnd: new Date(Date.now() + 29 * 864e5), cancelAtPeriodEnd: false };
+    const t = (s: number) => new Date(Date.UTC(2026, 10, 1, 0, 0, s)).toISOString();
+    const plan = async () => (await call("GET", "/v1/me/entitlements", apiKey)).body.products.find((p: any) => p.product === "scalvs");
+
+    await webhook({ ...base, status: "trialing", occurredAt: t(0) } as any);
+    await webhook({ ...base, status: "canceled", occurredAt: t(20) } as any);
+    // The "now active" update from t=10 shows up last; it must not bring the subscription back.
+    const late = await webhook({ ...base, status: "active", occurredAt: t(10) } as any);
+    expect(late.stale).toBe(true);
+    expect(await plan()).toMatchObject({ plan: "scalvs_free", status: "free" });
+
+    // A canceled subscription stays canceled even if an equally timed or untimed update arrives.
+    await webhook({ ...base, status: "active", occurredAt: t(20) } as any);
+    await webhook({ ...base, status: "active" } as any);
+    expect((await db.query("select status from subscriptions where provider_subscription_id='sub_ooo'"))[0].status).toBe("canceled");
+
+    // A late payment failure leaves it canceled too, and out of MRR.
+    await webhook({ kind: "invoice.failed", invoiceId: "in_late", customerId: "cus_x", providerSubscriptionId: "sub_ooo" } as any);
+    expect((await db.query("select status from subscriptions where provider_subscription_id='sub_ooo'"))[0].status).toBe("canceled");
+    expect((await call("GET", "/v1/admin/reports/revenue", ADMIN)).body.recurring.byProduct.scalvs).toBeUndefined();
+  });
+
+  it("skips an older update to a live subscription but takes newer ones", async () => {
+    const { apiKey, orgId } = await signup("SeatsCo");
+    const base = { kind: "subscription.updated", providerSubscriptionId: "sub_seats", orgId, planId: "scalvs_pro", status: "active",
+      periodStart: new Date(Date.now() - 864e5), periodEnd: new Date(Date.now() + 29 * 864e5), cancelAtPeriodEnd: false };
+    await webhook({ ...base, quantity: 5, occurredAt: "2026-11-02T00:00:00Z" } as any);
+    await webhook({ ...base, quantity: 2, occurredAt: "2026-11-01T00:00:00Z" } as any);
+    const seats = async () => (await call("GET", "/v1/me/entitlements", apiKey)).body.products.find((p: any) => p.product === "scalvs").seats;
+    expect(await seats()).toBe(5);
+    await webhook({ ...base, quantity: 7, occurredAt: "2026-11-03T00:00:00Z" } as any);
+    expect(await seats()).toBe(7);
+  });
+
   it("enforces channels: sales-assisted needs approval, contract plans never self-serve, kinds are respected", async () => {
     const { apiKey, orgId } = await signup("Bank");
     expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "eidetic_enterprise" })).body.error.code).toBe("approval_required");

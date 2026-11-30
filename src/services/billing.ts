@@ -216,21 +216,33 @@ export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: stri
   return session;
 }
 
+/**
+ * Applies a subscription event. Stripe can deliver events out of order, so:
+ *   - an event created before the one last applied is skipped;
+ *   - a canceled subscription stays canceled (Stripe never revives one; a new purchase is a new subscription).
+ * Returns false when the event was skipped.
+ */
 export async function upsertSubscription(db: Db, e: {
   providerSubscriptionId: string; orgId: string; planId: string; status: string; quantity: number;
-  periodStart: Date | null; periodEnd: Date | null; cancelAtPeriodEnd: boolean;
+  periodStart: Date | null; periodEnd: Date | null; cancelAtPeriodEnd: boolean; occurredAt?: Date | string | null;
 }) {
   const plan = getPlan(e.planId);
-  if (!plan || !e.orgId) return; // not one of ours
-  await db.query(
-    `insert into subscriptions (id, org_id, plan_id, product, status, quantity, provider_subscription_id,
-       current_period_start, current_period_end, cancel_at_period_end, updated_at)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
+  if (!plan || !e.orgId) return false; // not one of ours
+  const at = e.occurredAt ? new Date(e.occurredAt) : null;
+  const rows = await db.query(
+    `insert into subscriptions as s (id, org_id, plan_id, product, status, quantity, provider_subscription_id,
+       current_period_start, current_period_end, cancel_at_period_end, provider_event_at, updated_at)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, now())
      on conflict (provider_subscription_id) do update set plan_id=excluded.plan_id, product=excluded.product,
        status=excluded.status, quantity=excluded.quantity, current_period_start=excluded.current_period_start,
-       current_period_end=excluded.current_period_end, cancel_at_period_end=excluded.cancel_at_period_end, updated_at=now()`,
+       current_period_end=excluded.current_period_end, cancel_at_period_end=excluded.cancel_at_period_end,
+       provider_event_at=coalesce(excluded.provider_event_at, s.provider_event_at), updated_at=now()
+     where not (s.status = 'canceled' and excluded.status <> 'canceled')
+       and (excluded.provider_event_at is null or s.provider_event_at is null or excluded.provider_event_at >= s.provider_event_at)
+     returning id`,
     [newId("sub"), e.orgId, plan.id, plan.product, e.status, e.quantity, e.providerSubscriptionId,
-     e.periodStart, e.periodEnd, e.cancelAtPeriodEnd]);
+     e.periodStart, e.periodEnd, e.cancelAtPeriodEnd, at]);
+  return rows.length > 0;
 }
 
 // ------------------------------------------------------------- usage metering

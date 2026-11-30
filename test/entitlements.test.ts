@@ -55,7 +55,10 @@ describe("entitlements", () => {
     await billing.upsertSubscription(db, { ...e, providerSubscriptionId: "sub_a", planId: "cumulus_drive_200", status: "active" });
     await billing.upsertSubscription(db, { ...e, providerSubscriptionId: "sub_b", planId: "cumulus_drive_2tb", status: "canceled" });
     expect(product(await billing.entitlements(db, org), "cumulus").plan).toBe("cumulus_drive_200");
-    await billing.upsertSubscription(db, { ...e, providerSubscriptionId: "sub_b", planId: "cumulus_drive_2tb", status: "active" });
+    // Stripe never revives a canceled subscription; buying again makes a new one, which then wins.
+    expect(await billing.upsertSubscription(db, { ...e, providerSubscriptionId: "sub_b", planId: "cumulus_drive_2tb", status: "active" })).toBe(false);
+    expect(product(await billing.entitlements(db, org), "cumulus").plan).toBe("cumulus_drive_200");
+    await billing.upsertSubscription(db, { ...e, providerSubscriptionId: "sub_c", planId: "cumulus_drive_2tb", status: "active" });
     expect(product(await billing.entitlements(db, org), "cumulus").plan).toBe("cumulus_drive_2tb");
   });
 });

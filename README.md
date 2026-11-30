@@ -133,6 +133,7 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 ## Known gaps
 
 - Refunds and lost disputes are reversed automatically (credits clawed back, contributor share reversed, licence/order/mission closed on a full refund, and a partner's referral commission taken back pro rata when the referred customer's invoice is refunded or charged back). Money already paid out to a contributor is not pulled back from their bank; it becomes a negative balance recovered from future earnings.
+- Stripe delivers webhooks out of order. Each subscription remembers when the event it last applied was created and skips older ones, a canceled subscription is never revived by a late update, and a late `invoice.payment_failed` only moves a live subscription to `past_due`. Skipped events answer `stale: true`.
 - Overage events Stripe can no longer accept (older than 35 days, for example after a long outage) are skipped by the usage flush and reported as `expired` with their total, so they don't block newer usage. They have to be billed by hand.
 - A bank payout whose Stripe transfer timed out or hit a 5xx stays `pending` (the money is not handed back, so it can't be paid twice) and is resent by the cron with the same idempotency key. One still pending after 23 hours is counted as `needsReview` by `POST /v1/admin/payouts/retry` and has to be checked in Stripe by hand.
 - Cancelling a mission refunds the unspent budget automatically; if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.

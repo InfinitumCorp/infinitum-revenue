@@ -8,8 +8,10 @@ import { METERS, PLANS, HARDWARE, getPlan } from "./catalog.js";
 export interface LineItem { name: string; amountCents: number; quantity: number }
 
 export type PaymentEvent =
+  /** occurredAt is when the provider created the event; events can arrive out of order. */
   | { kind: "subscription.updated"; eventId: string; providerSubscriptionId: string; orgId: string; planId: string;
-      status: string; quantity: number; periodStart: Date | null; periodEnd: Date | null; cancelAtPeriodEnd: boolean }
+      status: string; quantity: number; periodStart: Date | null; periodEnd: Date | null; cancelAtPeriodEnd: boolean;
+      occurredAt?: Date | string | null }
   | { kind: "checkout.completed"; eventId: string; sessionId: string; paymentIntentId?: string; purpose: string; ref: string; orgId: string; amountCents: number }
   | { kind: "invoice.paid"; eventId: string; invoiceId: string; customerId: string; amountCents: number; metadata: Record<string, string> }
   | { kind: "invoice.failed"; eventId: string; invoiceId: string; customerId: string; providerSubscriptionId?: string }
@@ -229,6 +231,7 @@ export class StripePayments implements PaymentProvider {
           quantity: planItem?.quantity ?? 1,
           periodStart: ps ? new Date(ps * 1000) : null, periodEnd: pe ? new Date(pe * 1000) : null,
           cancelAtPeriodEnd: !!o.cancel_at_period_end,
+          occurredAt: e.created ? new Date(e.created * 1000) : null,
         };
       }
       // Delayed methods (ACH, SEPA, bank transfer) complete unpaid, then send async_payment_succeeded.

@@ -278,3 +278,11 @@ create table if not exists cid_links (
   created_at timestamptz not null default now()
 );
 `;
+
+/**
+ * Stripe event ordering (30 Nov 2026): Stripe does not deliver webhooks in order, so each
+ * subscription remembers when the event it last applied was created, and older ones are skipped.
+ */
+export const SUBSCRIPTION_EVENT_ORDER_SQL = String.raw`
+alter table subscriptions add column if not exists provider_event_at timestamptz;
+`;
