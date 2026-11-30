@@ -66,6 +66,7 @@ export async function bootFromEnv(opts: { worker?: boolean } = {}) {
       tokenPayoutsEnabled: process.env.TOKEN_PAYOUTS_ENABLED === "true",
       geoEnabled,
       recaptchaSecretKey: process.env.RECAPTCHA_SECRET_KEY?.trim() || undefined,
+      recaptchaDrop: process.env.RECAPTCHA_DROP === "true",
     },
     // Cumulus ID sign-in for product apps. CUMULUS_ID_ISSUER=off disables it.
     cid: process.env.CUMULUS_ID_ISSUER === "off" ? undefined : cidVerifierFromEnv(),

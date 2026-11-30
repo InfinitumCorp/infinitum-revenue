@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { migrate, pgliteDb, type Db } from "../src/db.js";
-import { FakePayments } from "../src/payments.js";
+import { AmbiguousPaymentError, FakePayments } from "../src/payments.js";
 
 const ADMIN = "a".repeat(40);
 let db: Db, pay: FakePayments, app: ReturnType<typeof createApp>, evt = 0;
@@ -78,5 +78,28 @@ describe("managed-service retainers", () => {
     expect(ok.status).toBe(201);
     expect(pay.calls.find((c) => c.op === "createRetainer")!.args.name).toBe(`Managed services — ref ${e.id}`);
     expect((await call("POST", "/v1/admin/engagements/eng_nope/retainer", ADMIN, { title: "x", amountCents: 1 })).status).toBe(404);
+  });
+
+  it("resumes a retainer whose Stripe outcome was unknown, under the same key", async () => {
+    const { orgId } = (await call("POST", "/v1/signup", undefined, { name: "Timeout" })).body;
+    const e = (await call("POST", "/v1/admin/engagements", ADMIN, { orgId, practice: "managed_services", title: "Ops",
+      milestones: [{ title: "Setup", amountCents: 100000 }] })).body;
+    const create = pay.createRetainer.bind(pay);
+    pay.createRetainer = async (a) => { pay.calls.push({ op: "createRetainer", args: a }); throw new AmbiguousPaymentError(new Error("timeout")); };
+    const first = await call("POST", `/v1/admin/engagements/${e.id}/retainer`, ADMIN, { title: "Run", amountCents: 300000 });
+    expect(first.status).toBe(503);
+    expect(first.body.error.code).toBe("retainer_unconfirmed");
+    expect((await db.query("select count(*)::int as n from retainers"))[0].n).toBe(1);
+
+    pay.createRetainer = create;
+    // Sent again (even with different terms): the stored retainer is finished, same id and key.
+    const again = await call("POST", `/v1/admin/engagements/${e.id}/retainer`, ADMIN, { title: "Changed", amountCents: 999 });
+    expect(again.status).toBe(201);
+    const keys = pay.calls.filter((c) => c.op === "createRetainer").map((c) => [c.args.idempotencyKey, c.args.amountCents]);
+    expect(keys[0]).toEqual(keys[1]);
+    expect(again.body).toMatchObject({ title: "Run", amount_cents: 300000, provider_subscription_id: expect.stringMatching(/^sub_/) });
+    expect((await db.query("select count(*)::int as n from retainers"))[0].n).toBe(1);
+    // A third start is a real duplicate.
+    expect((await call("POST", `/v1/admin/engagements/${e.id}/retainer`, ADMIN, { title: "x", amountCents: 1 })).body.error.code).toBe("retainer_exists");
   });
 });

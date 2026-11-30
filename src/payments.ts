@@ -210,14 +210,24 @@ export class StripePayments implements PaymentProvider {
 
   async createRetainer(a: Parameters<PaymentProvider["createRetainer"]>[0]) {
     // Subscription prices need a product id, so the product comes first; both steps are keyed.
-    const product = await this.stripe.products.create({ name: a.name, metadata: { retainer_id: a.retainerId, org_id: a.orgId } },
-      { idempotencyKey: `${a.idempotencyKey}:product` });
-    const sub = await this.stripe.subscriptions.create({
-      customer: a.customerId, collection_method: "send_invoice", days_until_due: a.dueDays,
-      items: [{ price_data: { currency: "usd", product: product.id, unit_amount: a.amountCents, recurring: { interval: a.interval } } }],
-      metadata: { org_id: a.orgId, retainer_id: a.retainerId },
-    }, { idempotencyKey: `${a.idempotencyKey}:subscription` });
-    return { id: sub.id };
+    try {
+      const product = await this.stripe.products.create({ name: a.name, metadata: { retainer_id: a.retainerId, org_id: a.orgId } },
+        { idempotencyKey: `${a.idempotencyKey}:product` });
+      try {
+        const sub = await this.stripe.subscriptions.create({
+          customer: a.customerId, collection_method: "send_invoice", days_until_due: a.dueDays,
+          items: [{ price_data: { currency: "usd", product: product.id, unit_amount: a.amountCents, recurring: { interval: a.interval } } }],
+          metadata: { org_id: a.orgId, retainer_id: a.retainerId },
+        }, { idempotencyKey: `${a.idempotencyKey}:subscription` });
+        return { id: sub.id };
+      } catch (err) {
+        // Refused outright: don't leave a stray product (with the client's engagement name) in the catalog.
+        if (!isAmbiguous(err)) await this.stripe.products.update(product.id, { active: false }).catch(() => {});
+        throw err;
+      }
+    } catch (err) {
+      throw isAmbiguous(err) ? new AmbiguousPaymentError(err) : err;
+    }
   }
 
   async endRetainer(subscriptionId: string) {

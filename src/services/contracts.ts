@@ -8,6 +8,7 @@ import { newId, type Db } from "../db.js";
 import { type Ctx, fail, audit } from "../context.js";
 import { ensureCustomerId, getOrg, type Org } from "./billing.js";
 import { creditEarnings } from "./marketplace.js";
+import { AmbiguousPaymentError } from "../payments.js";
 import { REFERRAL_HOLD_DAYS } from "../catalog.js";
 
 export const PRACTICES = [
@@ -57,7 +58,9 @@ export async function getEngagement(db: Db, id: string) {
 
 // ------------------------------------------------------------- managed-service retainers
 
-const LIVE_RETAINER = ["incomplete", "trialing", "active", "past_due", "unpaid"];
+const LIVE_RETAINER = ["incomplete", "trialing", "active", "past_due", "unpaid", "paused"];
+/** Stripe keeps idempotency keys for 24 hours: an unconfirmed retainer can be resumed safely within that. */
+const RETAINER_RESUME_WINDOW_MS = 23 * 3600_000;
 
 /**
  * Operator: hand an engagement over as a managed-service retainer, a recurring subscription
@@ -70,22 +73,35 @@ export async function startRetainer(ctx: Ctx, engagementId: string, a: { title: 
   if (e.status === "cancelled") fail(409, "bad_state", "Engagement is cancelled");
   if (!Number.isInteger(a.amountCents) || a.amountCents <= 0) fail(400, "bad_amount", "amountCents must be a positive integer");
   const org = await getOrg(ctx.db, e.org_id);
-  const id = newId("ret");
+  let id = newId("ret");
+  let terms = { title: a.title, amountCents: a.amountCents, interval: a.interval };
   await ctx.db.tx(async (tx) => {
     await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`retainer:${engagementId}`]);
-    const [live] = await tx.query("select id from retainers where engagement_id=$1 and status = any($2)", [engagementId, LIVE_RETAINER]);
+    const [live] = await tx.query("select * from retainers where engagement_id=$1 and status = any($2)", [engagementId, LIVE_RETAINER]);
+    // A start whose Stripe outcome was unknown is resumed under its own id and key, so Stripe answers
+    // with the same subscription instead of making a second one.
+    if (live && !live.provider_subscription_id && Date.now() - new Date(live.created_at).getTime() < RETAINER_RESUME_WINDOW_MS) {
+      id = live.id;
+      terms = { title: live.title, amountCents: Number(live.amount_cents), interval: live.interval };
+      return;
+    }
     if (live) fail(409, "retainer_exists", `Engagement already has retainer ${live.id}; end it first`);
     await tx.query("insert into retainers (id, engagement_id, org_id, title, amount_cents, interval) values ($1,$2,$3,$4,$5,$6)",
       [id, e.id, org.id, a.title, a.amountCents, a.interval]);
   });
-  const name = e.confidential ? `Managed services — ref ${e.id}` : `${e.title}: ${a.title}`;
+  const name = e.confidential ? `Managed services — ref ${e.id}` : `${e.title}: ${terms.title}`;
   try {
     const sub = await ctx.pay.createRetainer({ customerId: await ensureCustomerId(ctx, org), orgId: org.id, retainerId: id, name,
-      amountCents: a.amountCents, interval: a.interval, dueDays: a.dueDays ?? 30, idempotencyKey: `retainer_${id}` });
+      amountCents: terms.amountCents, interval: terms.interval, dueDays: a.dueDays ?? 30, idempotencyKey: `retainer_${id}` });
     // The subscription webhook may already have filled in the status; only add the id.
     await ctx.db.query("update retainers set provider_subscription_id=$2 where id=$1", [id, sub.id]);
   } catch (err) {
-    // Nothing was billed: drop the row so the operator can try again cleanly.
+    if (err instanceof AmbiguousPaymentError) {
+      // Stripe may have created it. Keep the row: calling this again within 23 hours resumes it.
+      await audit(ctx.db, org.id, "admin", "retainer.unconfirmed", { retainerId: id });
+      fail(503, "retainer_unconfirmed", `Stripe didn't confirm retainer ${id}; send the same request again to finish it`);
+    }
+    // Refused: nothing was billed, so drop the row and let the operator try again cleanly.
     await ctx.db.query("delete from retainers where id=$1 and provider_subscription_id is null", [id]);
     throw err;
   }

@@ -679,6 +679,14 @@ describe("cron flush route", () => {
       expect(all.status).toBe(200);
       expect(Object.keys(all.body)).toEqual(["flush-usage", "retry-payouts", "automatic-refunds"]);
       expect(all.body["retry-payouts"]).toMatchObject({ retried: 0 });
+      // A failing job turns the whole run into a 500, with every job's result still in the body.
+      const query = db.query.bind(db);
+      db.query = (async (q: string, p?: unknown[]) => { if (q.includes("from payouts p")) throw new Error("db down"); return query(q, p); }) as any;
+      const errors = console.error; console.error = () => {};
+      const broken = await call("GET", "/cron/run", "cron-secret-value").finally(() => { db.query = query; console.error = errors; });
+      expect(broken.status).toBe(500);
+      expect(broken.body["retry-payouts"]).toEqual({ error: "db down" });
+      expect(broken.body["flush-usage"]).toMatchObject({ pending: 0 });
     } finally {
       if (prev === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = prev;
     }

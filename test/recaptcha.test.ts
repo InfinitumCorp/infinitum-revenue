@@ -180,6 +180,11 @@ describe("POST /v1/signup", () => {
     const register = (target: ReturnType<typeof createApp>, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) =>
       target.request("/v1/drop/registrations", { method: "POST", headers: { "content-type": "application/json", ...headers },
         body: JSON.stringify({ wallet: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", picks: ["FIRM"], ...extra }) });
+    // Signup's secret alone doesn't turn it on: the drop page needs RECAPTCHA_DROP=true too.
+    expect((await register(app)).status).not.toBe(400);
+    expect(calls).toHaveLength(0);
+    app = createApp({ db, pay: new FakePayments(), config: { publicUrl: "https://infinitum.test", returnHosts: ["rchtch.app"], adminApiKey: "a".repeat(40),
+      tokenPayoutsEnabled: false, recaptchaSecretKey: SECRET, recaptchaDrop: true } });
     const missing = await register(app);
     expect(missing.status).toBe(400);
     expect(((await missing.json()) as any).error.code).toBe("recaptcha_required");

@@ -221,28 +221,29 @@ export async function reviewSubmission(db: Db, buyer: Org, submissionId: string,
  * to the buyer's original payment. Rewards already earned for accepted submissions are not refunded.
  */
 export async function cancelMission(ctx: Ctx, buyer: Org, missionId: string) {
-  const [m] = await ctx.db.query(`update missions n set status='cancelled' from missions o
-    where n.id=o.id and n.id=$1 and n.buyer_org_id=$2 and o.status in ('open','pending_funding')
-    returning n.*, o.status as previous_status`, [missionId, buyer.id]);
-  if (!m) fail(404, "mission_not_found", "Mission not found or not cancellable");
+  // The cancel and the refund it owes commit together, so a cancelled mission can't lose its refund.
+  const { m, refundDue, ref } = await ctx.db.tx(async (db) => {
+    const [m] = await db.query(`update missions n set status='cancelled' from missions o
+      where n.id=o.id and n.id=$1 and n.buyer_org_id=$2 and o.status in ('open','pending_funding')
+      returning n.*, o.status as previous_status`, [missionId, buyer.id]);
+    if (!m) fail(404, "mission_not_found", "Mission not found or not cancellable");
+    const unfilled = m.slots - m.slots_filled;
+    // Only funded missions collected money.
+    const refundDue = m.previous_status === "open" ? unfilled * Number(m.reward_cents) + Math.floor(Number(m.fee_cents) * unfilled / m.slots) : 0;
+    const ref = `mission_cancel:${m.id}`;
+    if (refundDue > 0) {
+      const payment = await paymentFor(db, "mission", m.id);
+      await oweRefund(db, { ref, orgId: buyer.id, reason: "mission_unspent", paymentIntentId: payment?.payment_intent_id, amountCents: refundDue });
+    }
+    await audit(db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue });
+    return { m, refundDue, ref };
+  });
   // Close its Checkout so the buyer can't pay for a mission they just cancelled (if they do anyway,
   // the payment webhook refunds it). Best effort.
   if (m.previous_status === "pending_funding" && m.provider_session_id)
     await ctx.pay.expireCheckout(m.provider_session_id).catch((err) => console.error("checkout expire failed", m.id, err));
-  const unfilled = m.slots - m.slots_filled;
-  // Only funded missions collected money.
-  const refundDue = m.previous_status === "open" ? unfilled * Number(m.reward_cents) + Math.floor(Number(m.fee_cents) * unfilled / m.slots) : 0;
-  let refundId: string | null = null;
-  if (refundDue > 0) {
-    // Through the automatic-refund queue: sent now, retried by the cron if Stripe is unreachable, and
-    // listed for a person if the payment can't be matched or Stripe refuses it.
-    const payment = await paymentFor(ctx.db, "mission", m.id);
-    const ref = `mission_cancel:${m.id}`;
-    await oweRefund(ctx.db, { ref, orgId: buyer.id, reason: "mission_unspent", paymentIntentId: payment?.payment_intent_id, amountCents: refundDue });
-    refundId = (await sendAutomaticRefunds(ctx, ref)).refunds[0]?.refundId ?? null;
-  }
-  await audit(ctx.db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue, refundId });
-  // refundId is null when the refund is still owed: see GET /v1/admin/refunds.
+  // Sent now; if Stripe can't be reached the cron sends it, and one that can't be matched is listed for a person.
+  const refundId = refundDue > 0 ? (await sendAutomaticRefunds(ctx, ref)).refunds[0]?.refundId ?? null : null;
   return { missionId, refundDueCents: refundDue, refundId, refundIssued: refundId !== null || refundDue === 0 };
 }
 

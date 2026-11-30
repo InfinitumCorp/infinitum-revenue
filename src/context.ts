@@ -29,6 +29,11 @@ export interface Config {
    * public signup is not challenged.
    */
   recaptchaSecretKey?: string;
+  /**
+   * Also challenge Genesis Drop registrations (RECAPTCHA_DROP=true). Separate from signup so the
+   * drop page isn't broken before it sends tokens from the matching site key.
+   */
+  recaptchaDrop?: boolean;
 }
 
 export interface Ctx {

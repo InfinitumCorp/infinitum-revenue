@@ -158,13 +158,14 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   // Genesis Drop (public, no API key): infinitumcorporation.ai/drop reads the roster and registers Solana wallets.
   app.get("/v1/drop", async (c) => c.json(await drop.dropStatus(db)));
   app.get("/v1/drop/wallets/:wallet", async (c) => c.json(await drop.lookup(db, c.req.param("wallet"))));
-  // Challenged like signup when RECAPTCHA_SECRET_KEY is set: each wallet is a place in line, so bots would crowd out people.
+  // Challenged like signup when RECAPTCHA_SECRET_KEY and RECAPTCHA_DROP=true are set: each wallet is a place in line,
+  // so bots would crowd out people.
   app.post("/v1/drop/registrations", async (c) => {
     const raw = await c.req.json().catch(() => ({}));
     const b = z.object({ wallet: z.string().min(32).max(44), picks: z.array(z.enum(drop.TICKERS)).min(1).max(drop.TICKERS.length) }).parse(raw);
     const ip = c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
     const verdict = await verifyRecaptcha({
-      secret: ctx.config.recaptchaSecretKey,
+      secret: ctx.config.recaptchaDrop ? ctx.config.recaptchaSecretKey : undefined,
       token: recaptchaToken(c.req.header("x-recaptcha-token"), raw),
       remoteIp: clientIp(c.req.header("cf-connecting-ip"), c.req.header("x-forwarded-for")),
     });
@@ -452,7 +453,13 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   app.get("/cron/flush-usage", async (c) => { requireCron(c); return c.json(await billing.flushUnreportedUsage(ctx)); });
   // Every scheduled job, as the Worker's cron trigger runs them. Point an external scheduler here
   // when the API isn't on Workers.
-  app.get("/cron/run", async (c) => { requireCron(c); return c.json(await runCronJobs(ctx)); });
+  app.get("/cron/run", async (c) => {
+    requireCron(c);
+    const out = await runCronJobs(ctx);
+    // A failed job is a 500 so the scheduler's own alerting sees it; the body still has every result.
+    const failed = Object.values(out).some((r) => r && typeof r === "object" && "error" in r);
+    return c.json(out, failed ? 500 : 200);
+  });
 
   return app;
 }

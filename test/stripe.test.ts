@@ -261,6 +261,22 @@ describe("StripePayments outbound calls", () => {
       "items[0][price_data][product]": "prod_r", "items[0][price_data][unit_amount]": "1200000",
       "items[0][price_data][recurring][interval]": "month", "items[0][price_data][currency]": "usd",
       "metadata[retainer_id]": "ret_1", "metadata[org_id]": "org_1" });
+    // Refused outright: the product made for it is archived rather than left in the catalog.
+    const refused = fakeStripe({
+      "POST /v1/products": () => ({ id: "prod_x" }),
+      "POST /v1/subscriptions": () => ({ __status: 400, error: { type: "invalid_request_error", message: "No payment method" } }),
+      "POST /v1/products/prod_x": () => ({ id: "prod_x", active: false }),
+    });
+    await expect(refused.pay.createRetainer({ customerId: "c", orgId: "o", retainerId: "ret_x", name: "n", amountCents: 1, interval: "month",
+      dueDays: 30, idempotencyKey: "retainer_ret_x" })).rejects.not.toBeInstanceOf(AmbiguousPaymentError);
+    expect(refused.reqs.at(-1)).toMatchObject({ method: "POST", path: "/v1/products/prod_x" });
+    expect(refused.reqs.at(-1)!.params.get("active")).toBe("false");
+    // A 5xx is ambiguous: nothing is archived, and the caller is told so it can resume.
+    const down = fakeStripe({ "POST /v1/products": () => ({ id: "prod_y" }), "POST /v1/subscriptions": () => ({ __status: 500, error: { type: "api_error" } }) });
+    await expect(down.pay.createRetainer({ customerId: "c", orgId: "o", retainerId: "ret_y", name: "n", amountCents: 1, interval: "month",
+      dueDays: 30, idempotencyKey: "retainer_ret_y" })).rejects.toBeInstanceOf(AmbiguousPaymentError);
+    expect(down.reqs.map((r) => r.path)).toEqual(["/v1/products", "/v1/subscriptions"]);
+
     await pay.endRetainer("sub_r");
     expect(reqs[2]).toMatchObject({ method: "POST", path: "/v1/subscriptions/sub_r" });
     expect(reqs[2].params.get("cancel_at_period_end")).toBe("true");
