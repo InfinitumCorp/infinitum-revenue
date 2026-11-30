@@ -6,6 +6,7 @@ import { retryPendingBankPayouts } from "../src/services/marketplace.js";
 import type { Ctx } from "../src/context.js";
 
 const ADMIN = "z".repeat(40);
+const WALLETS: Record<string, string> = { a1: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", b1: "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T" };
 let db: Db, app: ReturnType<typeof createApp>;
 
 beforeEach(async () => {
@@ -30,7 +31,7 @@ describe("token payout settlement", () => {
     const a = await signup("Alice"), b = await signup("Bob");
     for (const [who, ref] of [[a, "a1"], [b, "b1"]] as const) {
       await earn(who.orgId, 2500, ref);
-      expect((await call("POST", "/v1/payout-account", who.apiKey, { method: "token", walletAddress: `wallet-${ref}`, network: "solana" })).status).toBe(200);
+      expect((await call("POST", "/v1/payout-account", who.apiKey, { method: "token", walletAddress: WALLETS[ref], network: "solana" })).status).toBe(200);
     }
     const pa = (await call("POST", "/v1/payouts", a.apiKey)).body;
     const pb = (await call("POST", "/v1/payouts", b.apiKey)).body;
@@ -39,7 +40,7 @@ describe("token payout settlement", () => {
     expect((await call("GET", "/v1/admin/payouts?status=pending", a.apiKey)).status).toBe(401);
     const pending = (await call("GET", "/v1/admin/payouts?status=pending", ADMIN)).body;
     expect(pending.map((p: any) => p.id).sort()).toEqual([pa.id, pb.id].sort());
-    expect(pending.find((p: any) => p.id === pa.id)).toMatchObject({ wallet_address: "wallet-a1", network: "solana" });
+    expect(pending.find((p: any) => p.id === pa.id)).toMatchObject({ wallet_address: WALLETS.a1, network: "solana" });
     expect((await call("GET", "/v1/admin/payouts?status=bogus", ADMIN)).status).toBe(400);
 
     expect((await call("POST", `/v1/admin/payouts/${pa.id}/settle`, ADMIN, { txRef: "5h1pP3dSoLanaTx" })).body).toMatchObject({ status: "sent", provider_ref: "5h1pP3dSoLanaTx" });
@@ -191,5 +192,20 @@ describe("finding an org", () => {
     expect(trail.map((e: any) => e.action)).toEqual(["org.updated", "org.created"]);
     expect((await call("GET", `/v1/admin/orgs/${acme.orgId}/audit?limit=1`, ADMIN)).body).toHaveLength(1);
     expect((await call("GET", "/v1/admin/orgs/org_nope/audit", ADMIN)).status).toBe(404);
+  });
+});
+
+describe("payout wallets", () => {
+  it("only accepts an address that fits the network", async () => {
+    const a = await signup("Wally");
+    const set = (walletAddress: string, network: string) => call("POST", "/v1/payout-account", a.apiKey, { method: "token", walletAddress, network });
+    for (const [w, n] of [["wallet-a1", "solana"], [WALLETS.a1, "ethereum"], ["0x1234", "base"], ["0x" + "g".repeat(40), "ethereum"], [WALLETS.a1 + "1", "solana"]]) {
+      const r = await set(w, n);
+      expect(r.status, `${w} on ${n}`).toBe(400);
+      expect(r.body.error.code).toBe("bad_wallet");
+    }
+    expect((await set(` ${WALLETS.b1} `, "solana")).status).toBe(200);
+    expect((await set("0x52908400098527886E0F7030069857D2E4169EE7", "base")).status).toBe(200);
+    expect((await call("GET", "/v1/admin/payouts", ADMIN)).status).toBe(200);
   });
 });

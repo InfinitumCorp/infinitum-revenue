@@ -14,6 +14,7 @@ import { getMarketplace, MAX_CHECKOUT_CENTS, PAYOUT_MINIMUM_CENTS } from "../cat
 import { checkReturnUrl, checkoutUrls, ensureCustomerId, type Org } from "./billing.js";
 import { paymentFor } from "./refunds.js";
 import { AmbiguousPaymentError } from "../payments.js";
+import { isSolanaAddress } from "./drop.js";
 
 const PURPOSE = "data_licensing";
 
@@ -316,6 +317,11 @@ export async function setupPayoutAccount(ctx: Ctx, org: Org, a: { method: "bank"
   if (a.method === "token") {
     if (!ctx.config.tokenPayoutsEnabled) fail(403, "token_payouts_disabled", "Token payouts are not enabled");
     if (!a.walletAddress || !["ethereum", "base", "solana"].includes(a.network ?? "")) fail(400, "bad_wallet", "walletAddress and network (ethereum|base|solana) are required");
+    // A typo here sends real money somewhere nobody can reach, so check the address fits the network.
+    const wallet = a.walletAddress!.trim();
+    const fits = a.network === "solana" ? isSolanaAddress(wallet) : /^0x[0-9a-fA-F]{40}$/.test(wallet);
+    if (!fits) fail(400, "bad_wallet", `That isn't a valid ${a.network} address`);
+    a = { ...a, walletAddress: wallet };
     await ctx.db.query(`insert into payout_accounts (org_id, method, wallet_address, network) values ($1,'token',$2,$3)
       on conflict (org_id) do update set method='token', wallet_address=$2, network=$3, updated_at=now()`, [org.id, a.walletAddress, a.network]);
     return { method: "token" };
