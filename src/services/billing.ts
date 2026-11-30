@@ -143,6 +143,25 @@ export async function updateOwnOrg(db: Db, org: Org, a: { name?: string; kind?: 
   return getOrg(db, org.id);
 }
 
+/**
+ * Operator search: an exact org id, Stripe customer id or Cumulus ID subject, or part of the
+ * name or email (case-insensitive). Newest first, at most 50.
+ */
+export async function searchOrgs(db: Db, a: { q?: string; kind?: OrgKind }) {
+  const q = a.q?.trim() || null;
+  const like = q ? `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
+  return db.query(`select o.id, o.name, o.email, o.kind, o.provider_customer_id, o.approved_products, o.verified_defense, o.created_at,
+      l.subject as cumulus_id
+    from orgs o left join cid_links l on l.org_id=o.id
+    where ($1::text is null or o.id=$1 or o.provider_customer_id=$1 or l.subject=$1 or o.name ilike $2 or o.email ilike $2)
+      and ($3::text is null or o.kind=$3)
+    order by o.created_at desc, o.id limit 50`, [q, like, a.kind ?? null]);
+}
+
+/** An org's audit trail, newest first. */
+export const auditTrail = (db: Db, orgId: string, limit = 100) =>
+  db.query("select id, actor, action, detail, created_at from audit_log where org_id=$1 order by created_at desc, id limit $2", [orgId, limit]);
+
 export async function getOrg(db: Db, id: string): Promise<Org> {
   const [o] = await db.query<Org>("select * from orgs where id=$1", [id]);
   return o ?? fail(404, "org_not_found", "Organisation not found");

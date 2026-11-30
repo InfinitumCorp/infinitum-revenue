@@ -199,6 +199,17 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   });
   admin.delete("/licences/:id", async (c) => c.json({ revoked: (await contracts.revokeLicence(db, c.req.param("id"))).length === 1 }));
 
+  admin.get("/orgs", async (c) => {
+    const q = z.object({ q: z.string().max(200).optional(), kind: kind.optional() })
+      .parse({ q: c.req.query("q") || undefined, kind: c.req.query("kind") || undefined });
+    return c.json(await billing.searchOrgs(db, q));
+  });
+  admin.get("/orgs/:id/audit", async (c) => {
+    const org = await billing.getOrg(db, c.req.param("id"));
+    const limit = z.coerce.number().int().min(1).max(500).default(100).parse(c.req.query("limit") || undefined);
+    return c.json(await billing.auditTrail(db, org.id, limit));
+  });
+
   // Support view of one org: who it is, what it holds, what it is owed.
   admin.get("/orgs/:id", async (c) => {
     const org = await billing.getOrg(db, c.req.param("id"));

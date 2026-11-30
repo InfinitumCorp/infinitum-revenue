@@ -161,3 +161,35 @@ describe("mission cancellation when the refund call fails", () => {
     expect(JSON.parse(typeof a.detail === "string" ? a.detail : JSON.stringify(a.detail))).toMatchObject({ refundDueCents: 2400, refundError: expect.stringContaining("timeout") });
   });
 });
+
+describe("finding an org", () => {
+  it("searches by id, name, email, Stripe customer or Cumulus ID, and shows its audit trail", async () => {
+    const mk = async (name: string, email: string, kind = "business") =>
+      (await call("POST", "/v1/signup", undefined, { name, email, kind })).body as { orgId: string; apiKey: string };
+    const acme = await mk("Acme Rockets", "ops@acme.test");
+    const pct = await mk("100% Juice_Co", "hi@juice.test", "individual");
+    await db.query("update orgs set provider_customer_id='cus_acme' where id=$1", [acme.orgId]);
+    await db.query("insert into cid_links (subject, org_id) values ('cid-juice', $1)", [pct.orgId]);
+    const find = async (qs: string) => (await call("GET", `/v1/admin/orgs${qs}`, ADMIN)).body.map((o: any) => o.id);
+
+    expect(await find("?q=rocket")).toEqual([acme.orgId]);
+    expect(await find("?q=ACME.TEST")).toEqual([acme.orgId]);
+    expect(await find(`?q=${acme.orgId}`)).toEqual([acme.orgId]);
+    expect(await find("?q=cus_acme")).toEqual([acme.orgId]);
+    expect(await find("?q=cid-juice")).toEqual([pct.orgId]);
+    // % and _ are matched literally, not as wildcards.
+    // Unescaped, each of these would match every org.
+    expect(await find("?q=" + encodeURIComponent("%"))).toEqual([pct.orgId]);
+    expect(await find("?q=_")).toEqual([pct.orgId]);
+    expect(await find("?kind=individual")).toEqual([pct.orgId]);
+    expect((await find("")).sort()).toEqual([acme.orgId, pct.orgId].sort());
+    expect((await call("GET", "/v1/admin/orgs?q=rocket", acme.apiKey)).status).toBe(401);
+    expect((await call("GET", "/v1/admin/orgs?kind=alien", ADMIN)).status).toBe(400);
+
+    await call("POST", "/v1/me/org", acme.apiKey, { name: "Acme Space" });
+    const trail = (await call("GET", `/v1/admin/orgs/${acme.orgId}/audit`, ADMIN)).body;
+    expect(trail.map((e: any) => e.action)).toEqual(["org.updated", "org.created"]);
+    expect((await call("GET", `/v1/admin/orgs/${acme.orgId}/audit?limit=1`, ADMIN)).body).toHaveLength(1);
+    expect((await call("GET", "/v1/admin/orgs/org_nope/audit", ADMIN)).status).toBe(404);
+  });
+});
