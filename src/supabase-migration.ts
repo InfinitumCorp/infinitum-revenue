@@ -1,5 +1,5 @@
 import { DB_SCHEMA } from "./db.js";
-import { CID_SCHEMA_SQL, DROP_SCHEMA_SQL, SCHEMA_SQL, SUBSCRIPTION_EVENT_ORDER_SQL, OVERAGE_INVOICES_SQL, INVOICE_REFUNDS_SQL } from "./schema.js";
+import { CID_SCHEMA_SQL, DROP_SCHEMA_SQL, SCHEMA_SQL, SUBSCRIPTION_EVENT_ORDER_SQL, OVERAGE_INVOICES_SQL, INVOICE_REFUNDS_SQL, API_KEY_LAST_USED_SQL } from "./schema.js";
 
 export const SUPABASE_MIGRATION_FILE = "supabase/migrations/20261107202600_infinitum_revenue.sql";
 export const DROP_MIGRATION_FILE = "supabase/migrations/20261108200000_genesis_drop.sql";
@@ -7,6 +7,7 @@ export const CID_MIGRATION_FILE = "supabase/migrations/20261112120000_cumulus_id
 export const SUBSCRIPTION_ORDER_MIGRATION_FILE = "supabase/migrations/20261130120000_subscription_event_order.sql";
 export const OVERAGE_INVOICES_MIGRATION_FILE = "supabase/migrations/20261130130000_overage_invoices.sql";
 export const INVOICE_REFUNDS_MIGRATION_FILE = "supabase/migrations/20261130140000_invoice_refunds.sql";
+export const API_KEY_LAST_USED_MIGRATION_FILE = "supabase/migrations/20261130150000_api_key_last_used.sql";
 
 /**
  * Every Supabase migration for this product, in apply order. Each is generated
@@ -21,6 +22,7 @@ export function supabaseMigrations(): { file: string; sql: string }[] {
     { file: SUBSCRIPTION_ORDER_MIGRATION_FILE, sql: wrap(SUBSCRIPTION_EVENT_ORDER_SQL, "Skip Stripe subscription events older than the one last applied.") },
     { file: OVERAGE_INVOICES_MIGRATION_FILE, sql: wrap(OVERAGE_INVOICES_SQL, "One-off invoices for overage too old for Stripe meters.") },
     { file: INVOICE_REFUNDS_MIGRATION_FILE, sql: wrap(INVOICE_REFUNDS_SQL, "Milestone and overage invoices can be marked refunded.") },
+    { file: API_KEY_LAST_USED_MIGRATION_FILE, sql: wrap(API_KEY_LAST_USED_SQL, "When each API key was last used, to the hour.") },
   ];
 }
 

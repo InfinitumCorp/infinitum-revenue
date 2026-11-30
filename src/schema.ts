@@ -320,3 +320,8 @@ alter table overage_invoices add constraint overage_invoices_status_check check 
 alter table milestones add column if not exists refunded_cents bigint not null default 0;
 alter table overage_invoices add column if not exists refunded_cents bigint not null default 0;
 `;
+
+/** API key use (30 Nov 2026): when each key was last used, to the hour, so stale keys can be revoked. */
+export const API_KEY_LAST_USED_SQL = String.raw`
+alter table api_keys add column if not exists last_used_at timestamptz;
+`;

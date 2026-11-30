@@ -37,11 +37,15 @@ export type KeyRole = "admin" | "member";
 /** The org and the key itself (id and role) for a live API key; null for anything else. */
 export async function apiKeyAuth(db: Db, key: string): Promise<{ org: Org; keyId: string; role: KeyRole } | null> {
   if (!key.startsWith("ik_")) return null;
+  // One round-trip: the lookup also stamps last_used_at, at most once an hour per key.
   const [row] = await db.query(
-    `select o.*, k.id as api_key_id, k.role as api_key_role from api_keys k join orgs o on o.id=k.org_id
-     where k.key_hash=$1 and k.revoked_at is null`, [hashKey(key)]);
+    `with k as (select id, org_id, role, last_used_at from api_keys where key_hash=$1 and revoked_at is null),
+       touch as (update api_keys set last_used_at=now() where id=(select id from k)
+         and (last_used_at is null or last_used_at < now() - interval '1 hour') returning id)
+     select o.*, k.id as api_key_id, k.role as api_key_role, (select count(*) from touch) as touched
+     from k join orgs o on o.id=k.org_id`, [hashKey(key)]);
   if (!row) return null;
-  const { api_key_id, api_key_role, ...org } = row;
+  const { api_key_id, api_key_role, touched: _touched, ...org } = row;
   return { org: org as Org, keyId: api_key_id, role: api_key_role };
 }
 
@@ -51,7 +55,7 @@ export async function apiKeyAuth(db: Db, key: string): Promise<{ org: Org; keyId
 export const MAX_LIVE_KEYS = 20;
 
 export const listApiKeys = (db: Db, orgId: string) =>
-  db.query(`select id, role, created_at, revoked_at from api_keys where org_id=$1
+  db.query(`select id, role, created_at, last_used_at, revoked_at from api_keys where org_id=$1
     order by revoked_at is not null, created_at desc limit 100`, [orgId]);
 
 /** A new key for the org. The secret is returned once and only its hash is stored. */

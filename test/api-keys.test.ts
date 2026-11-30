@@ -94,6 +94,26 @@ describe("API keys", () => {
     expect(over.body.error.code).toBe("too_many_keys");
   });
 
+  it("records when each key was last used, at most hourly", async () => {
+    const { apiKey } = await signup();
+    const spare = (await call("POST", "/v1/me/api-keys", apiKey, {})).body;
+    const used = async () => Object.fromEntries((await call("GET", "/v1/me/api-keys", apiKey)).body.map((k: any) => [k.id, k.last_used_at]));
+    const first = await used();
+    const mineId = Object.keys(first).find((id) => id !== spare.id)!;
+    expect(first[mineId]).not.toBeNull();
+    expect(first[spare.id]).toBeNull(); // never used
+
+    await db.query("update api_keys set last_used_at = now() - interval '30 minutes' where id=$1", [mineId]);
+    const recent = (await db.query("select last_used_at from api_keys where id=$1", [mineId]))[0].last_used_at;
+    await call("GET", "/v1/me/entitlements", apiKey);
+    expect((await db.query("select last_used_at from api_keys where id=$1", [mineId]))[0].last_used_at).toEqual(recent);
+
+    await db.query("update api_keys set last_used_at = now() - interval '2 hours' where id=$1", [mineId]);
+    await call("GET", "/v1/me/entitlements", apiKey);
+    const [after] = await db.query("select last_used_at > now() - interval '1 minute' as fresh from api_keys where id=$1", [mineId]);
+    expect(after.fresh).toBe(true);
+  });
+
   it("lets browser apps on product domains send DELETE", async () => {
     const res = await app.request("/v1/consents/hrvst", { method: "OPTIONS",
       headers: { origin: "https://scalvs.app", "access-control-request-method": "DELETE" } });
