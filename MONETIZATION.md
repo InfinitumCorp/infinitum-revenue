@@ -100,7 +100,7 @@ One table, matching firmnetwork.app's REVshare section and `MARKETPLACE_RULES` /
 | [HRVST] / Cumulus Missions | bounty to contributor | 15–20% fee | USD |
 | Partner referrals | 20% of referred invoices for 12 months | 80% | USD |
 
-Earnings land in a USD ledger. They are held to cover refunds and disputes: 14 days for FABRIC, [HRVST] and Cumulus, 7 days for SCALVS templates and 30 days for referral commissions (`holdDays` in `MARKETPLACE_RULES`; the 30 is hard-coded in `applyReferralCommission`) (refunds and lost disputes claw back automatically), then paid by bank. **Token payouts come later, if at all.** That needs `TOKEN_PAYOUTS_ENABLED=true` and counsel's sign-off (§3). Until then the site says payouts are USD now, tokens later.
+Earnings land in a USD ledger. They are held to cover refunds and disputes: 14 days for FABRIC, [HRVST] and Cumulus, 7 days for SCALVS templates and 30 days for referral commissions (`holdDays` in `MARKETPLACES` and `REFERRAL_HOLD_DAYS` in `src/catalog.ts`) (refunds and lost disputes claw back automatically), then paid by bank. **Token payouts come later, if at all.** That needs `TOKEN_PAYOUTS_ENABLED=true` and counsel's sign-off (§3). Until then the site says payouts are USD now, tokens later.
 
 ## 7. Distribution, hosting and infrastructure cost
 

@@ -8,6 +8,7 @@ import { newId, type Db } from "../db.js";
 import { type Ctx, fail, audit } from "../context.js";
 import { ensureCustomerId, getOrg, type Org } from "./billing.js";
 import { creditEarnings } from "./marketplace.js";
+import { REFERRAL_HOLD_DAYS } from "../catalog.js";
 
 export const PRACTICES = [
   "it_consulting", "security_consulting", "computer_engineering", "project_management",
@@ -264,5 +265,5 @@ export async function applyReferralCommission(db: Db, orgId: string, invoiceId: 
     where a.org_id=$1 and a.created_at > now() - make_interval(months => r.months)`, [orgId]);
   if (!a || a.owner_org_id === orgId) return;
   const commission = Math.floor((amountCents * a.commission_bps) / 10000);
-  await creditEarnings(db, a.owner_org_id, commission, "referral", invoiceId, 30);
+  await creditEarnings(db, a.owner_org_id, commission, "referral", invoiceId, REFERRAL_HOLD_DAYS);
 }

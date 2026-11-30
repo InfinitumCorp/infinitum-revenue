@@ -223,6 +223,8 @@ export const CREDIT_PACKS = [
 ];
 
 export const PAYOUT_MINIMUM_CENTS = 1000;
+/** Partner referral commission earnings are held this long (refunds and chargebacks) before payout. */
+export const REFERRAL_HOLD_DAYS = 30;
 /** Stripe's largest single USD charge ($999,999.99). Anything bigger is invoiced by contract. */
 export const MAX_CHECKOUT_CENTS = 99_999_999;
 
