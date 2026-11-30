@@ -142,6 +142,11 @@ export async function linkOrgToCid(db: Db, org: Org, subject: string) {
 /** A customer renaming their org or switching it between individual and business (never government or military). */
 export async function updateOwnOrg(db: Db, org: Org, a: { name?: string; kind?: "individual" | "business" }) {
   if (org.kind === "government" || org.kind === "military") fail(403, "forbidden", "This organisation is managed by Infinitum");
+  if (a.kind && a.kind !== org.kind) {
+    // A plan the new kind can't hold (e.g. a business-only Team plan) has to be cancelled first.
+    const blocking = [...(await liveSubscriptions(db, org.id)).values()].map((s) => getPlan(s.plan_id)).filter((p) => p && !canHold(p, a.kind!));
+    if (blocking.length) fail(409, "plan_not_available", `Cancel ${blocking.map((p) => p!.name).join(", ")} before switching to ${a.kind}`);
+  }
   await db.query("update orgs set name=coalesce($2,name), kind=coalesce($3,kind) where id=$1", [org.id, a.name ?? null, a.kind ?? null]);
   await audit(db, org.id, "customer", "org.updated", a);
   return getOrg(db, org.id);

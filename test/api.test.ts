@@ -195,6 +195,19 @@ describe("subscriptions", () => {
     expect(await seats()).toBe(7);
   });
 
+  it("won't switch an org to a kind that can't hold its plan", async () => {
+    const { apiKey, orgId } = await signup("TeamCo");
+    await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_team", orgId, planId: "scalvs_team", status: "active", quantity: 3,
+      periodStart: null, periodEnd: null, cancelAtPeriodEnd: false } as any);
+    const r = await call("POST", "/v1/me/org", apiKey, { kind: "individual" });
+    expect(r.status).toBe(409);
+    expect(r.body.error.code).toBe("plan_not_available");
+    expect((await call("POST", "/v1/me/org", apiKey, { name: "TeamCo Ltd" })).body).toMatchObject({ name: "TeamCo Ltd", kind: "business" });
+    await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_team", orgId, planId: "scalvs_team", status: "canceled", quantity: 3,
+      periodStart: null, periodEnd: null, cancelAtPeriodEnd: false } as any);
+    expect((await call("POST", "/v1/me/org", apiKey, { kind: "individual" })).body.kind).toBe("individual");
+  });
+
   it("enforces channels: sales-assisted needs approval, contract plans never self-serve, kinds are respected", async () => {
     const { apiKey, orgId } = await signup("Bank");
     expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "eidetic_enterprise" })).body.error.code).toBe("approval_required");
