@@ -139,6 +139,21 @@ describe("subscriptions", () => {
     expect((await call("GET", "/v1/admin/reports/revenue", ADMIN)).body.recurring.byProduct.scalvs).toBeUndefined();
   });
 
+  it("won't open a second subscription while the first is behind on payment", async () => {
+    const { apiKey, orgId } = await signup("Overdue");
+    await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_due", orgId, planId: "scalvs_pro", status: "active", quantity: 1,
+      periodStart: new Date(), periodEnd: new Date(Date.now() + 864e5), cancelAtPeriodEnd: false } as any);
+    await webhook({ kind: "invoice.failed", invoiceId: "in_due", customerId: `cus_${orgId}`, providerSubscriptionId: "sub_due" } as any);
+    const again = await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "scalvs_pro" });
+    expect(again.status).toBe(409);
+    expect(again.body.error.code).toBe("payment_overdue");
+    // Other products are unaffected, and once it is canceled a new subscription is fine.
+    expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "cumulus_drive_200" })).status).toBe(200);
+    await webhook({ kind: "subscription.updated", providerSubscriptionId: "sub_due", orgId, planId: "scalvs_pro", status: "canceled", quantity: 1,
+      periodStart: null, periodEnd: null, cancelAtPeriodEnd: false } as any);
+    expect((await call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "scalvs_pro" })).status).toBe(200);
+  });
+
   it("doesn't step back to incomplete when created and updated share a second", async () => {
     const { apiKey, orgId } = await signup("SameSecond");
     const base = { kind: "subscription.updated", providerSubscriptionId: "sub_tie", orgId, planId: "scalvs_pro", quantity: 1,

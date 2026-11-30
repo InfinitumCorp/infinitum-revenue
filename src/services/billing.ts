@@ -284,6 +284,10 @@ export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: stri
   if (!plan.perSeat && quantity !== 1) fail(400, "bad_quantity", "This plan is not sold per seat");
   if (await activeSubscription(ctx.db, org.id, plan.product))
     fail(409, "already_subscribed", "Already subscribed to this product. Use the billing portal to change plans.");
+  // A subscription behind on payment still exists in Stripe; a second one would bill twice.
+  const [owing] = await ctx.db.query("select 1 from subscriptions where org_id=$1 and product=$2 and status in ('past_due','unpaid')",
+    [org.id, plan.product]);
+  if (owing) fail(409, "payment_overdue", "This product's subscription has an unpaid invoice. Update the payment method in the billing portal.");
   const cid = await customerId(ctx, org);
   const session = await ctx.pay.subscriptionCheckout({
     customerId: cid, orgId: org.id, planId: plan.id, quantity, trialDays: plan.trialDays, ...urls,
