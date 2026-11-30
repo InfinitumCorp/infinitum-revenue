@@ -61,6 +61,17 @@ export async function listAsset(db: Db, org: Org, a: {
   return asset;
 }
 
+/** The contributor takes one listing down. Licences already sold stay valid. Idempotent. */
+export async function withdrawAsset(db: Db, org: Org, assetId: string) {
+  const [a] = await db.query("select id, status from data_assets where id=$1 and contributor_org_id=$2", [assetId, org.id]);
+  if (!a) fail(404, "asset_not_found", "Asset not found");
+  if (a.status !== "withdrawn") {
+    await db.query("update data_assets set status='withdrawn' where id=$1", [assetId]);
+    await audit(db, org.id, org.id, "asset.withdrawn", { assetId });
+  }
+  return { id: assetId, status: "withdrawn" };
+}
+
 const LIVE_ASSET = `a.status='listed' and (a.expires_at is null or a.expires_at > now())
   and exists (select 1 from consents c where c.id=a.consent_id and c.withdrawn_at is null)`;
 

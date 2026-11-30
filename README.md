@@ -112,11 +112,13 @@ Every call that opens Stripe (`/subscriptions/checkout`, `/credits/checkout`, `/
 | `GET /v1/me/entitlements` | Plan, features, allowance used per product, credit balance |
 | `POST /v1/subscriptions/checkout` | Checkout URL for a plan (`planId`, `quantity` for seats) |
 | `POST /v1/billing/portal` | Stripe customer portal (upgrade, cancel, payment method) |
+| `GET /v1/me/usage?meter=&days=`, `GET /v1/me/credits` | Daily usage totals per meter and billing (last 1–366 days, default 30), and the prepaid credit ledger with its balance |
 | `POST /v1/usage` | Record usage (`meter`, `quantity`, `idempotencyKey`) → included / overage / credits, or 402 |
 | `POST /v1/credits/checkout` | Buy a prepaid credit pack |
 | `POST /v1/orders`, `GET /v1/orders` | Hardware order (full payment or deposit) |
 | `POST /v1/consents`, `DELETE /v1/consents/:product` | Grant / withdraw data-licensing consent |
 | `POST /v1/marketplace/assets` | List a consented data asset |
+| `DELETE /v1/marketplace/assets/:id` | Take one of your listings down (licences already sold stay valid) |
 | `GET /v1/marketplace/:product/assets` | Browse live assets |
 | `POST /v1/marketplace/assets/:id/licence` | Buy a licence for a permitted use |
 | `POST /v1/missions`, `GET /v1/marketplace/:product/missions` | Post / browse buyer-funded missions |

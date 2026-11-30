@@ -457,6 +457,27 @@ export async function entitlements(db: Db, org: Org) {
   return { orgId: org.id, credits_cents: await creditBalance(db, org.id), products };
 }
 
+/**
+ * Daily usage totals for the org's dashboard, per meter and how it was paid for, over the last
+ * `days` days (UTC days).
+ */
+export async function usageHistory(db: Db, orgId: string, a: { meter?: string; days: number }) {
+  if (a.meter && !getMeter(a.meter)) fail(404, "meter_not_found", `Unknown meter ${a.meter}`);
+  const rows = await db.query(`select to_char(date_trunc('day', occurred_at at time zone 'UTC'), 'YYYY-MM-DD') as day, meter, billed_as,
+      sum(quantity)::float8 as quantity, sum(cost_cents)::float8 as cost_cents, count(*)::int as events
+    from usage_events where org_id=$1 and ($2::text is null or meter=$2)
+      and occurred_at >= date_trunc('day', now() at time zone 'UTC') at time zone 'UTC' - ($3 || ' days')::interval + interval '1 day'
+    group by 1, 2, 3 order by 1 desc, 2, 3`, [orgId, a.meter ?? null, String(a.days)]);
+  return { orgId, days: a.days, rows };
+}
+
+/** The prepaid credit ledger (top-ups, usage, refunds), newest first, with the balance. */
+export async function creditHistory(db: Db, orgId: string) {
+  const entries = await db.query(`select id, delta_cents, reason, ref, created_at from credit_ledger where org_id=$1
+    order by created_at desc, id limit 500`, [orgId]);
+  return { balanceCents: await creditBalance(db, orgId), entries: entries.map((e) => ({ ...e, delta_cents: Number(e.delta_cents) })) };
+}
+
 // ------------------------------------------------------------- prepaid credits
 
 export async function startCreditTopup(ctx: Ctx, org: Org, packId: string, returnUrl?: string) {

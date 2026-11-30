@@ -50,6 +50,9 @@ describe.skipIf(!url).each([{ perRequest: false }, { perRequest: true }])("on re
     const scalvs = ent.products.find((p: any) => p.product === "scalvs");
     expect(scalvs).toMatchObject({ plan: "scalvs_pro", status: "active", meters: { scalvs_agent_task: { included: 2000, used: 3000 } } });
     expect(ent.products.find((p: any) => p.product === "cumulus")).toMatchObject({ status: "bundled" });
+    const usage = (await call("GET", "/v1/me/usage?days=7", apiKey)).body;
+    expect(usage.rows).toEqual([expect.objectContaining({ meter: "scalvs_agent_task", quantity: 3000, events: 2 })]);
+    expect((await call("GET", "/v1/me/credits", apiKey)).body).toEqual({ balanceCents: 0, entries: [] });
   });
 
   it("buys and spends credits, refunds them, and approves products with text[] params", async () => {

@@ -299,6 +299,13 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json({ url: await ctx.pay.billingPortal(cid, returnUrl) });
   });
 
+  v1.get("/me/usage", async (c) => {
+    const q = z.object({ meter: z.string().optional(), days: z.coerce.number().int().min(1).max(366).default(30) })
+      .parse({ meter: c.req.query("meter") || undefined, days: c.req.query("days") || undefined });
+    return c.json(await billing.usageHistory(db, c.get("org").id, q));
+  });
+  v1.get("/me/credits", async (c) => c.json(await billing.creditHistory(db, c.get("org").id)));
+
   const usageBody = z.object({ meter: z.string(), quantity: z.number().positive(), idempotencyKey: z.string().min(1).max(200) });
   v1.post("/usage", async (c) => c.json(await billing.recordUsage(ctx, c.get("org"), await body(c, usageBody))));
 
@@ -328,6 +335,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json(await market.listAsset(db, c.get("org"), b), 201);
   });
   v1.get("/marketplace/:product/assets", async (c) => c.json(await market.browseAssets(db, c.req.param("product"))));
+  v1.delete("/marketplace/assets/:id", async (c) => c.json(await market.withdrawAsset(db, c.get("org"), c.req.param("id"))));
   v1.post("/marketplace/assets/:id/licence", async (c) => {
     const b = await body(c, z.object({ use: z.string(), returnUrl: returnUrlField }));
     return c.json(await market.buyLicence(ctx, c.get("org"), c.req.param("id"), b.use, b.returnUrl));

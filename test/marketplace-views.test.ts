@@ -77,4 +77,22 @@ describe("the org's own marketplace records", () => {
     await call("DELETE", "/v1/consents/hrvst", seller.apiKey);
     expect(await status()).toEqual({ [live.id]: "withdrawn", [old.id]: "withdrawn" });
   });
+
+  it("takes one listing down without touching the others or licences already sold", async () => {
+    const seller = await signup("Delister", "individual");
+    const buyer = await signup("Holder");
+    await call("POST", "/v1/consents", seller.apiKey, { product: "hrvst" });
+    const list = (title: string, c: string) => call("POST", "/v1/marketplace/assets", seller.apiKey, { product: "hrvst", title,
+      permittedUses: ["retail_analytics"], priceCents: 500, contentHash: hash(c) }).then((r) => r.body);
+    const a = await list("A", "d"), b = await list("B", "e");
+    const lic = (await call("POST", `/v1/marketplace/assets/${a.id}/licence`, buyer.apiKey, { use: "retail_analytics" })).body;
+    await webhook({ kind: "checkout.completed", sessionId: "cs_w", paymentIntentId: "pi_w", purpose: "licence", ref: lic.licenceId, orgId: buyer.orgId, amountCents: 500 });
+
+    expect((await call("DELETE", `/v1/marketplace/assets/${a.id}`, buyer.apiKey)).status).toBe(404); // not theirs
+    expect((await call("DELETE", `/v1/marketplace/assets/${a.id}`, seller.apiKey)).body).toEqual({ id: a.id, status: "withdrawn" });
+    expect((await call("DELETE", `/v1/marketplace/assets/${a.id}`, seller.apiKey)).status).toBe(200);
+    expect((await call("GET", "/v1/marketplace/hrvst/assets", buyer.apiKey)).body.map((x: any) => x.id)).toEqual([b.id]);
+    expect((await call("POST", `/v1/marketplace/assets/${a.id}/licence`, buyer.apiKey, { use: "retail_analytics" })).status).toBe(404);
+    expect((await call("GET", "/v1/me/licences", buyer.apiKey)).body[0]).toMatchObject({ asset_id: a.id, status: "active" });
+  });
 });
