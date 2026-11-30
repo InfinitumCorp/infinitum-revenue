@@ -51,7 +51,10 @@ describe.skipIf(!url).each([{ perRequest: false }, { perRequest: true }])("on re
     expect(scalvs).toMatchObject({ plan: "scalvs_pro", status: "active", meters: { scalvs_agent_task: { included: 2000, used: 3000 } } });
     expect(ent.products.find((p: any) => p.product === "cumulus")).toMatchObject({ status: "bundled" });
     const usage = (await call("GET", "/v1/me/usage?days=7", apiKey)).body;
-    expect(usage.rows).toEqual([expect.objectContaining({ meter: "scalvs_agent_task", quantity: 3000, events: 2 })]);
+    // 2,000 included: the second call of 1,500 is billed as overage.
+    expect(usage.rows).toEqual([
+      expect.objectContaining({ meter: "scalvs_agent_task", billed_as: "included", quantity: 1500, events: 1 }),
+      expect.objectContaining({ meter: "scalvs_agent_task", billed_as: "overage", quantity: 1500, cost_cents: 2000, events: 1 })]);
     expect((await call("GET", "/v1/me/credits", apiKey)).body).toEqual({ balanceCents: 0, entries: [] });
   });
 
