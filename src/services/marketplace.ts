@@ -324,6 +324,8 @@ export async function setupPayoutAccount(ctx: Ctx, org: Org, a: { method: "bank"
     a = { ...a, walletAddress: wallet };
     await ctx.db.query(`insert into payout_accounts (org_id, method, wallet_address, network) values ($1,'token',$2,$3)
       on conflict (org_id) do update set method='token', wallet_address=$2, network=$3, updated_at=now()`, [org.id, a.walletAddress, a.network]);
+    // Where money goes is worth a trail: a stolen key could redirect payouts.
+    await audit(ctx.db, org.id, org.id, "payout_account.updated", { method: "token", network: a.network, walletAddress: a.walletAddress });
     return { method: "token" };
   }
   const [existing] = await ctx.db.query("select provider_account_id from payout_accounts where org_id=$1", [org.id]);
@@ -331,6 +333,8 @@ export async function setupPayoutAccount(ctx: Ctx, org: Org, a: { method: "bank"
     returnUrl });
   await ctx.db.query(`insert into payout_accounts (org_id, method, provider_account_id) values ($1,'bank',$2)
     on conflict (org_id) do update set method='bank', provider_account_id=$2, updated_at=now()`, [org.id, link.accountId]);
+  if (existing?.provider_account_id !== link.accountId)
+    await audit(ctx.db, org.id, org.id, "payout_account.updated", { method: "bank", accountId: link.accountId });
   return { method: "bank", onboardingUrl: link.url };
 }
 

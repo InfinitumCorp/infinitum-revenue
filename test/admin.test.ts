@@ -206,6 +206,7 @@ describe("payout wallets", () => {
     }
     expect((await set(` ${WALLETS.b1} `, "solana")).status).toBe(200);
     expect((await set("0x52908400098527886E0F7030069857D2E4169EE7", "base")).status).toBe(200);
-    expect((await call("GET", "/v1/admin/payouts", ADMIN)).status).toBe(200);
+    const trail = (await call("GET", `/v1/admin/orgs/${a.orgId}/audit`, ADMIN)).body.filter((e: any) => e.action === "payout_account.updated");
+    expect(trail.map((e: any) => e.detail.walletAddress)).toEqual(["0x52908400098527886E0F7030069857D2E4169EE7", WALLETS.b1]);
   });
 });
