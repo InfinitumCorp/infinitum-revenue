@@ -151,15 +151,33 @@ describe("mission cancellation when the refund call fails", () => {
       permittedUse: "accessibility_mapping", rewardCents: 1000, slots: 2 })).body;
     await app.request("/v1/webhooks/payments", { method: "POST", headers: { "stripe-signature": "test" }, body: JSON.stringify({ eventId: "evt_m",
       kind: "checkout.completed", sessionId: "cs", paymentIntentId: "pi_m", purpose: "mission", ref: m.missionId, orgId: buyer.orgId, amountCents: 2400 }) });
+    const refund = pay.refund.bind(pay);
     pay.refund = async () => { throw new AmbiguousPaymentError(new Error("timeout")); };
-    const errors = console.error; console.error = () => {};
+    const errors = console.error, warn = console.warn; console.error = () => {}; console.warn = () => {};
     try {
       const c = await call("POST", `/v1/missions/${m.missionId}/cancel`, buyer.apiKey);
       expect(c.status).toBe(200);
       expect(c.body).toMatchObject({ refundDueCents: 2400, refundId: null, refundIssued: false });
-    } finally { console.error = errors; }
-    const [a] = await db.query("select detail from audit_log where action='mission.cancelled'");
-    expect(JSON.parse(typeof a.detail === "string" ? a.detail : JSON.stringify(a.detail))).toMatchObject({ refundDueCents: 2400, refundError: expect.stringContaining("timeout") });
+      // Owed, and queued: the next retry sends it under the same key.
+      const owed = (await call("GET", "/v1/admin/refunds?status=pending", ADMIN)).body;
+      expect(owed).toEqual([expect.objectContaining({ ref: `mission_cancel:${m.missionId}`, reason: "mission_unspent", payment_intent_id: "pi_m", amount_cents: 2400 })]);
+      pay.refund = refund;
+      expect((await call("POST", "/v1/admin/refunds/retry", ADMIN)).body).toMatchObject({ sent: 1 });
+      expect(pay.calls.find((x) => x.op === "refund")!.args).toMatchObject({ paymentIntentId: "pi_m", amountCents: 2400,
+        idempotencyKey: `auto_refund_mission_cancel:${m.missionId}` });
+    } finally { console.error = errors; console.warn = warn; }
+  });
+
+  it("lists the refund for a person when the mission's payment can't be matched", async () => {
+    const buyer = await signup("Town", "government");
+    const m = (await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "T", brief: "B",
+      permittedUse: "accessibility_mapping", rewardCents: 1000, slots: 1 })).body;
+    // Funded without a payment intent on record.
+    await db.query("update missions set status='open' where id=$1", [m.missionId]);
+    const warn = console.warn; console.warn = () => {};
+    const c = (await call("POST", `/v1/missions/${m.missionId}/cancel`, buyer.apiKey).finally(() => { console.warn = warn; })).body;
+    expect(c).toMatchObject({ refundDueCents: 1200, refundIssued: false });
+    expect((await call("GET", "/v1/admin/refunds?status=needs_review", ADMIN)).body.map((r: any) => r.ref)).toEqual([`mission_cancel:${m.missionId}`]);
   });
 });
 

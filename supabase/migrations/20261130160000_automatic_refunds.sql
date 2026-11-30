@@ -5,9 +5,9 @@ create schema if not exists infinitum_revenue;
 set search_path to infinitum_revenue, public;
 
 create table if not exists automatic_refunds (
-  ref text primary key,                         -- the licence or mission the payment was for
+  ref text primary key,                         -- the licence or mission (or 'mission_cancel:<id>') the money is for
   org_id text references orgs(id),
-  reason text not null,                         -- asset_withdrawn | mission_cancelled
+  reason text not null,                         -- asset_withdrawn | mission_cancelled | mission_unspent
   payment_intent_id text,                       -- null: can't be refunded automatically
   amount_cents bigint not null,
   status text not null default 'pending' check (status in ('pending','sent','needs_review')),

@@ -189,7 +189,7 @@ describe("the org's own marketplace records", () => {
       expect((await admin("/v1/admin/refunds/retry", "POST")).body).toMatchObject({ sent: 1, failed: 0, needsReview: 1 });
       expect((await statuses())[l1.licenceId]).toBe("refunded");
       const keys = pay.calls.filter((c) => c.op === "refund").map((c) => c.args.idempotencyKey);
-      expect(keys).toEqual([`unbought_${l1.licenceId}`]);
+      expect(keys).toEqual([`auto_refund_${l1.licenceId}`]);
       expect((await admin("/v1/admin/refunds/retry", "POST")).body).toMatchObject({ sent: 0 });
     } finally { console.error = errors; console.warn = warn; }
   });

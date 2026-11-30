@@ -12,7 +12,7 @@ import { newId, type Db } from "../db.js";
 import { type Ctx, fail, audit } from "../context.js";
 import { getMarketplace, MAX_CHECKOUT_CENTS, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
 import { checkReturnUrl, checkoutUrls, ensureCustomerId, type Org } from "./billing.js";
-import { paymentFor } from "./refunds.js";
+import { oweRefund, paymentFor, sendAutomaticRefunds } from "./refunds.js";
 import { AmbiguousPaymentError } from "../payments.js";
 import { isSolanaAddress } from "./drop.js";
 
@@ -233,22 +233,16 @@ export async function cancelMission(ctx: Ctx, buyer: Org, missionId: string) {
   // Only funded missions collected money.
   const refundDue = m.previous_status === "open" ? unfilled * Number(m.reward_cents) + Math.floor(Number(m.fee_cents) * unfilled / m.slots) : 0;
   let refundId: string | null = null;
-  let refundError: string | undefined;
   if (refundDue > 0) {
+    // Through the automatic-refund queue: sent now, retried by the cron if Stripe is unreachable, and
+    // listed for a person if the payment can't be matched or Stripe refuses it.
     const payment = await paymentFor(ctx.db, "mission", m.id);
-    if (payment) {
-      try {
-        refundId = (await ctx.pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: refundDue, idempotencyKey: `mission_cancel_${m.id}` })).id;
-      } catch (err) {
-        // The mission is already cancelled; record what is owed rather than failing the request.
-        // A resend with the same idempotency key can't refund twice.
-        refundError = err instanceof Error ? err.message : String(err);
-        console.error("mission refund failed", m.id, err);
-      }
-    }
+    const ref = `mission_cancel:${m.id}`;
+    await oweRefund(ctx.db, { ref, orgId: buyer.id, reason: "mission_unspent", paymentIntentId: payment?.payment_intent_id, amountCents: refundDue });
+    refundId = (await sendAutomaticRefunds(ctx, ref)).refunds[0]?.refundId ?? null;
   }
-  await audit(ctx.db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue, refundId, ...(refundError ? { refundError } : {}) });
-  // refundId is null when the original payment cannot be matched or the refund call failed; it then has to be issued manually.
+  await audit(ctx.db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue, refundId });
+  // refundId is null when the refund is still owed: see GET /v1/admin/refunds.
   return { missionId, refundDueCents: refundDue, refundId, refundIssued: refundId !== null || refundDue === 0 };
 }
 

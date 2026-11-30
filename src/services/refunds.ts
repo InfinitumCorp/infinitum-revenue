@@ -98,7 +98,7 @@ export async function applyInvoiceRefund(db: Db, a: { invoiceId: string; paidCen
 
 // ------------------------------------------------------------- automatic refunds
 
-export type AutomaticRefundReason = "asset_withdrawn" | "mission_cancelled";
+export type AutomaticRefundReason = "asset_withdrawn" | "mission_cancelled" | "mission_unspent";
 
 /** Records a refund owed for a payment that bought nothing. Call inside the webhook's transaction. */
 export async function oweRefund(db: Db, r: { ref: string; orgId?: string; reason: AutomaticRefundReason; paymentIntentId?: string; amountCents: number }) {
@@ -113,7 +113,7 @@ const AUTO_REFUND_WINDOW = "23 hours";
 
 /**
  * Sends owed refunds: one (`ref`), or every pending one from the last 23 hours (the cron). Keyed by
- * `unbought_<ref>`, so a resend after a timeout can't refund twice. Refused outright (not a timeout),
+ * `auto_refund_<ref>`, so a resend after a timeout can't refund twice. Refused outright (not a timeout),
  * a refund goes to needs_review. A licence moves from refund_pending to refunded once sent.
  */
 export async function sendAutomaticRefunds(ctx: Ctx, ref?: string) {
@@ -122,7 +122,7 @@ export async function sendAutomaticRefunds(ctx: Ctx, ref?: string) {
   const out = { sent: 0, failed: 0, needsReview: 0, refunds: [] as { ref: string; refundId: string | null }[] };
   for (const r of rows) {
     try {
-      const refund = await ctx.pay.refund({ paymentIntentId: r.payment_intent_id, amountCents: Number(r.amount_cents), idempotencyKey: `unbought_${r.ref}` });
+      const refund = await ctx.pay.refund({ paymentIntentId: r.payment_intent_id, amountCents: Number(r.amount_cents), idempotencyKey: `auto_refund_${r.ref}` });
       await ctx.db.tx(async (db) => {
         await db.query("update automatic_refunds set status='sent', provider_refund_id=$2, sent_at=now(), attempts=attempts+1 where ref=$1", [r.ref, refund.id]);
         await db.query("update asset_licences set status='refunded' where id=$1 and status='refund_pending'", [r.ref]);
