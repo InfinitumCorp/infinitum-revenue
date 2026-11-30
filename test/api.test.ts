@@ -482,6 +482,7 @@ describe("refunds and disputes", () => {
     expect((await webhook({ kind: "dispute.lost", paymentIntentId: "pi_2s", amountCents: 7000, invoice } as any)).invoice)
       .toMatchObject({ refundedCents: 10000, full: true, statusChanged: true });
     expect((await call("GET", "/v1/engagements", corp.apiKey)).body[0].milestones[0]).toMatchObject({ status: "refunded", refunded_cents: 10000 });
+    expect((await call("GET", "/v1/admin/reports/revenue", ADMIN)).body.refunds).toEqual({ checkout: 0, invoices: 10000 });
   });
 
   it("marks a late-overage invoice refunded when its charge is lost in a dispute", async () => {

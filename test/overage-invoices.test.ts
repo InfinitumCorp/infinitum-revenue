@@ -67,6 +67,8 @@ describe("late overage invoices", () => {
       eventId: "evt_ovi", kind: "invoice.paid", invoiceId: inv.provider_invoice_id, customerId: `cus_${a}`, amountCents: 500,
       metadata: { overage_invoice_id: inv.id, org_id: a } }) });
     expect((await db.query("select status from overage_invoices where id=$1", [inv.id]))[0].status).toBe("paid");
+    const report = (await (await app.request("/v1/admin/reports/revenue", { headers: { authorization: `Bearer ${ADMIN}` } })).json()) as any;
+    expect(report.lateOverage).toEqual({ invoiced: 620, paid: 500, unsent: 0 });
   });
 
   it("resends an invoice whose outcome was unknown with the same key, and never claims its events twice", async () => {

@@ -68,7 +68,9 @@ describe.skipIf(!url).each([{ perRequest: false }, { perRequest: true }])("on re
 
     const ok = await call("POST", `/v1/admin/orgs/${orgId}/approve`, ADMIN, { products: ["eidetic", "scalvs", "eidetic"] });
     expect(ok.body.approved_products.sort()).toEqual(["eidetic", "scalvs"]);
-    expect((await call("GET", "/v1/admin/reports/revenue", ADMIN)).body.liabilities.unspentPrepaidCredits).toBeGreaterThanOrEqual(1500);
+    const report = (await call("GET", "/v1/admin/reports/revenue", ADMIN)).body;
+    expect(report.liabilities.unspentPrepaidCredits).toBeGreaterThanOrEqual(1500);
+    expect(report.refunds.checkout).toBeGreaterThanOrEqual(1000);
   });
 
   it("runs the marketplace and payouts", async () => {

@@ -25,11 +25,20 @@ export async function revenueReport(db: Db) {
       coalesce(sum(amount_cents) filter (where status='invoiced'),0)::bigint as outstanding from milestones`);
   const [liab] = await db.query("select coalesce(sum(delta_cents),0)::bigint as owed from earnings_ledger");
   const [prepaid] = await db.query("select coalesce(sum(delta_cents),0)::bigint as unspent from credit_ledger");
+  const [late] = await db.query(`select coalesce(sum(amount_cents) filter (where status in ('sent','paid')),0)::bigint as invoiced,
+      coalesce(sum(amount_cents) filter (where status='paid'),0)::bigint as paid,
+      coalesce(sum(amount_cents) filter (where status='pending'),0)::bigint as unsent from overage_invoices`);
+  const [refunds] = await db.query(`select
+      (select coalesce(sum(refunded_cents),0) from payments)::bigint as checkout,
+      ((select coalesce(sum(refunded_cents),0) from milestones) + (select coalesce(sum(refunded_cents),0) from overage_invoices))::bigint as invoices`);
   const mrr = Object.values(mrrByProduct).reduce((a, b) => a + b, 0);
   return {
     currency: "usd", unit: "cents",
     recurring: { mrr: Math.round(mrr), arr: Math.round(mrr * 12), byProduct: mrrByProduct },
     usageThisMonth: { overage: usage.overage, prepaidCreditsConsumed: usage.credits },
+    lateOverage: { invoiced: Number(late.invoiced), paid: Number(late.paid), unsent: Number(late.unsent) },
+    /** All-time money returned: one-off Checkout payments, and our own invoices (milestones, late overage). */
+    refunds: { checkout: Number(refunds.checkout), invoices: Number(refunds.invoices) },
     marketplace: { gmv: Number(market.gmv), licenceTake: Number(market.licence_take), missionFees: Number(missions.fees) },
     hardware: { booked: Number(hardware.booked), collected: Number(hardware.collected) },
     services: { paid: Number(services.paid), outstanding: Number(services.outstanding) },
