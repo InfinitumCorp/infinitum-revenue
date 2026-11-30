@@ -13,6 +13,7 @@ import * as contracts from "./services/contracts.js";
 import { handlePaymentEvent } from "./services/webhooks.js";
 import { revenueReport } from "./services/reports.js";
 import { listAutomaticRefunds, sendAutomaticRefunds } from "./services/refunds.js";
+import { runCronJobs } from "./cron.js";
 import { conjureRoutesFromEnv, type ConjureRouteHandler } from "./conjure/conjure.mjs";
 import * as drop from "./services/drop.js";
 import { geoMiddleware } from "./geo/hook.js";
@@ -418,12 +419,15 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
 
   // Manual / external trigger with `Authorization: Bearer $CRON_SECRET`. On
   // Cloudflare the Worker's cron trigger calls the same flush directly.
-  app.get("/cron/flush-usage", async (c) => {
+  const requireCron = (c: Context) => {
     const secret = process.env.CRON_SECRET ?? "";
     const a = Buffer.from(bearer(c)), b = Buffer.from(secret);
     if (!secret || a.length !== b.length || !timingSafeEqual(a, b)) fail(401, "unauthorized", "Cron secret required");
-    return c.json(await billing.flushUnreportedUsage(ctx));
-  });
+  };
+  app.get("/cron/flush-usage", async (c) => { requireCron(c); return c.json(await billing.flushUnreportedUsage(ctx)); });
+  // Every scheduled job, as the Worker's cron trigger runs them. Point an external scheduler here
+  // when the API isn't on Workers.
+  app.get("/cron/run", async (c) => { requireCron(c); return c.json(await runCronJobs(ctx)); });
 
   return app;
 }

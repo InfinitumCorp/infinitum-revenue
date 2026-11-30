@@ -657,6 +657,11 @@ describe("cron flush route", () => {
       expect((await call("GET", "/cron/flush-usage", "cron")).status).toBe(401);
       const ok = await call("GET", "/cron/flush-usage", "cron-secret-value");
       expect(ok).toMatchObject({ status: 200, body: { pending: 0, sent: 0 } });
+      expect((await call("GET", "/cron/run", "cron")).status).toBe(401);
+      const all = await call("GET", "/cron/run", "cron-secret-value");
+      expect(all.status).toBe(200);
+      expect(Object.keys(all.body)).toEqual(["flush-usage", "retry-payouts", "automatic-refunds"]);
+      expect(all.body["retry-payouts"]).toMatchObject({ retried: 0 });
     } finally {
       if (prev === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = prev;
     }

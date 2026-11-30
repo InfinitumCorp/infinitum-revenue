@@ -55,7 +55,7 @@ Set secrets with `npx wrangler secret put <NAME>` (or in the Cloudflare dashboar
 | `LICENCE_SIGNING_KEY` | secret | Ed25519 PKCS8 PEM (`openssl genpkey -algorithm ed25519`). Needed for licences to stay valid across requests. Without it each request signs with a throwaway key. |
 | `CUMULUS_ID_ISSUER` | var | Cumulus ID issuer for token sign-in. Default `https://id.cumuluscloud.app/realms/cumulus`; `off` disables it. |
 | `CUMULUS_ID_AUDIENCES` | var | Optional comma-separated client ids; when set, a token's `azp`/`aud` must match one. |
-| `CRON_SECRET` | secret | Protects the manual `GET /cron/flush-usage` route. The Worker's own cron trigger doesn't need it. |
+| `CRON_SECRET` | secret | Protects `GET /cron/run` (every scheduled job, as the Worker's cron runs them: point an external scheduler here when not on Workers) and `GET /cron/flush-usage`. The Worker's own cron trigger doesn't need it. |
 | `RECAPTCHA_SECRET_KEY` | secret, optional | Standard reCAPTCHA v2/v3 secret (`https://www.google.com/recaptcha/api/siteverify`). Not reCAPTCHA Enterprise. When set, `POST /v1/signup` requires a token in the `X-Recaptcha-Token` header or a `recaptchaToken` JSON field. v2 passes on `success`; v3 must also score at least 0.5. Unset leaves signup unchanged. The site key stays in the product frontend. Checkout, portal and webhook routes are not challenged. |
 | `PUBLIC_URL` | var | Fallback Checkout / portal / Connect landing pages (`/billing/success`, `/billing/cancelled`, `/billing`, `/billing/payouts`). |
 | `RETURN_HOSTS` | var | Comma-separated product domains apps may pass as `returnUrl` on any call that opens Stripe; these origins also get CORS on the customer API. |
