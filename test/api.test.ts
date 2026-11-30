@@ -139,6 +139,19 @@ describe("subscriptions", () => {
     expect((await call("GET", "/v1/admin/reports/revenue", ADMIN)).body.recurring.byProduct.scalvs).toBeUndefined();
   });
 
+  it("doesn't step back to incomplete when created and updated share a second", async () => {
+    const { apiKey, orgId } = await signup("SameSecond");
+    const base = { kind: "subscription.updated", providerSubscriptionId: "sub_tie", orgId, planId: "scalvs_pro", quantity: 1,
+      periodStart: new Date(Date.now() - 864e5), periodEnd: new Date(Date.now() + 29 * 864e5), cancelAtPeriodEnd: false, occurredAt: "2026-11-05T10:00:00Z" };
+    await webhook({ ...base, status: "active" } as any);       // customer.subscription.updated arrives first
+    expect((await webhook({ ...base, status: "incomplete" } as any)).stale).toBe(true); // then .created, same second
+    const scalvs = (await call("GET", "/v1/me/entitlements", apiKey)).body.products.find((p: any) => p.product === "scalvs");
+    expect(scalvs).toMatchObject({ plan: "scalvs_pro", status: "active" });
+    // Same second, moving forward (active → past_due) still applies.
+    await webhook({ ...base, status: "past_due" } as any);
+    expect((await db.query("select status from subscriptions where provider_subscription_id='sub_tie'"))[0].status).toBe("past_due");
+  });
+
   it("skips an older update to a live subscription but takes newer ones", async () => {
     const { apiKey, orgId } = await signup("SeatsCo");
     const base = { kind: "subscription.updated", providerSubscriptionId: "sub_seats", orgId, planId: "scalvs_pro", status: "active",
@@ -365,12 +378,24 @@ describe("contracts, licences, referrals", () => {
     expect(done.milestones.map((m: any) => m.status)).toEqual(["paid", "void", "void"]);
     expect((await call("GET", "/v1/admin/reports/revenue", ADMIN)).body.services).toEqual({ paid: 100000, outstanding: 0 });
 
+    // Voided while its invoice was being sent: the milestone stays void and the operator is told.
+    const e3 = (await call("POST", "/v1/admin/engagements", ADMIN, { orgId: corp.orgId, practice: "training", title: "Race",
+      milestones: [{ title: "Only", amountCents: 1000 }, { title: "Other", amountCents: 1000 }] })).body;
+    const racing = e3.milestones[0];
+    const send = pay.sendInvoice.bind(pay);
+    pay.sendInvoice = async (x) => { const out = await send(x); await call("POST", `/v1/admin/milestones/${racing.id}/void`, ADMIN, { reason: "cut" }); return out; };
+    const conflict = await call("POST", `/v1/admin/milestones/${racing.id}/invoice`, ADMIN);
+    pay.sendInvoice = send;
+    expect(conflict.status).toBe(409);
+    expect(conflict.body.error.code).toBe("milestone_changed");
+    expect((await db.query("select status from milestones where id=$1", [racing.id]))[0].status).toBe("void");
+
     // Nothing ever billed: voiding everything cancels it.
     const e2 = (await call("POST", "/v1/admin/engagements", ADMIN, { orgId: corp.orgId, practice: "training", title: "Workshop",
       milestones: [{ title: "Day 1", amountCents: 30000 }] })).body;
     expect((await call("POST", `/v1/admin/milestones/${e2.milestones[0].id}/void`, ADMIN, { reason: "Cancelled" })).body.status).toBe("cancelled");
     const support = (await call("GET", `/v1/admin/orgs/${corp.orgId}`, ADMIN)).body;
-    expect(support.engagements.map((x: any) => x.status).sort()).toEqual(["cancelled", "completed"]);
+    expect(support.engagements.map((x: any) => x.status).sort()).toEqual(["active", "cancelled", "completed"]); // "Race" still has a milestone to bill
     expect(support.orders).toEqual([]);
   });
 
@@ -443,6 +468,20 @@ describe("refunds and disputes", () => {
     expect((await call("GET", "/v1/engagements", corp.apiKey)).body[0].milestones[0].status).toBe("refunded");
     // An invoice that isn't ours is left alone.
     expect((await webhook({ kind: "charge.refunded", paymentIntentId: "pi_x", amountCents: 100, invoice: { id: "in_other", paidCents: 100 } } as any)).invoice).toBeUndefined();
+  });
+
+  it("counts a partial refund and a later lost dispute together on a milestone invoice", async () => {
+    const corp = await signup("TwoStep");
+    const e = (await call("POST", "/v1/admin/engagements", ADMIN, { orgId: corp.orgId, practice: "training", title: "Course",
+      milestones: [{ title: "All", amountCents: 10000 }] })).body;
+    const ms = e.milestones[0];
+    const inv = (await call("POST", `/v1/admin/milestones/${ms.id}/invoice`, ADMIN)).body;
+    await webhook({ kind: "invoice.paid", invoiceId: inv.id, customerId: `cus_${corp.orgId}`, amountCents: 10000, metadata: { milestone_id: ms.id } } as any);
+    const invoice = { id: inv.id, paidCents: 10000 };
+    expect((await webhook({ kind: "charge.refunded", paymentIntentId: "pi_2s", amountCents: 3000, invoice } as any)).invoice).toMatchObject({ refundedCents: 3000, full: false });
+    expect((await webhook({ kind: "dispute.lost", paymentIntentId: "pi_2s", amountCents: 7000, invoice } as any)).invoice)
+      .toMatchObject({ refundedCents: 10000, full: true, statusChanged: true });
+    expect((await call("GET", "/v1/engagements", corp.apiKey)).body[0].milestones[0]).toMatchObject({ status: "refunded", refunded_cents: 10000 });
   });
 
   it("marks a late-overage invoice refunded when its charge is lost in a dispute", async () => {

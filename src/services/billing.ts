@@ -292,6 +292,10 @@ export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: stri
   return session;
 }
 
+/** Lifecycle stage of a Stripe subscription status, for ordering events created in the same second. */
+const STAGE = (col: string) =>
+  `(case ${col} when 'incomplete' then 0 when 'trialing' then 1 when 'canceled' then 3 when 'incomplete_expired' then 3 else 2 end)`;
+
 /**
  * Applies a subscription event. Stripe can deliver events out of order, so:
  *   - an event created before the one last applied is skipped;
@@ -314,7 +318,10 @@ export async function upsertSubscription(db: Db, e: {
        current_period_end=excluded.current_period_end, cancel_at_period_end=excluded.cancel_at_period_end,
        provider_event_at=coalesce(excluded.provider_event_at, s.provider_event_at), updated_at=now()
      where not (s.status = 'canceled' and excluded.status <> 'canceled')
-       and (excluded.provider_event_at is null or s.provider_event_at is null or excluded.provider_event_at >= s.provider_event_at)
+       and (excluded.provider_event_at is null or s.provider_event_at is null or excluded.provider_event_at > s.provider_event_at
+         -- Stripe timestamps are whole seconds, and created (incomplete) and updated (active) often share one:
+         -- on a tie, never step back to an earlier stage of the lifecycle.
+         or (excluded.provider_event_at = s.provider_event_at and ${STAGE("excluded.status")} >= ${STAGE("s.status")}))
      returning id`,
     [newId("sub"), e.orgId, plan.id, plan.product, e.status, e.quantity, e.providerSubscriptionId,
      e.periodStart, e.periodEnd, e.cancelAtPeriodEnd, at]);
@@ -363,8 +370,10 @@ export async function recordUsage(ctx: Ctx, org: Org, a: { meter: string; quanti
       (await db.query("select * from usage_events where org_id=$1 and idempotency_key=$2", [org.id, a.idempotencyKey]))[0];
     const dupe = await findDupe();
     if (dupe) return { event: dupe, replay: true, overageQty: 0 };
+    // Key first, then meter (always in this order): a retry sent while the first attempt was still
+    // running waits here, whichever meter it names, and is answered as a replay.
+    await db.query("select pg_advisory_xact_lock(hashtext($1))", [`usage-key:${org.id}:${a.idempotencyKey}`]);
     await db.query("select pg_advisory_xact_lock(hashtext($1))", [`${org.id}:${meter.id}`]);
-    // A retry sent while the first attempt was still running waited on the lock above; answer it as a replay.
     const raced = await findDupe();
     if (raced) return { event: raced, replay: true, overageQty: 0 };
 
@@ -535,7 +544,9 @@ const OVERAGE_RESEND_WINDOW = "23 hours";
  * With dryRun nothing is claimed or sent; the result lists what would be billed.
  */
 export async function invoiceExpiredOverage(ctx: Ctx, opts: { dryRun?: boolean } = {}) {
-  const window = `${METER_EVENT_MAX_AGE_DAYS} days`;
+  // One day past what the meter flush still sends, so an event the flush is sending right now
+  // (just inside Stripe's window) can't also be claimed for an invoice.
+  const window = `${METER_EVENT_MAX_AGE_DAYS + 1} days`;
   const due = await ctx.db.query(`select org_id, count(*)::int as events, round(sum(cost_cents))::bigint as cents
     from usage_events where billed_as='overage' and reported_at is null and overage_invoice_id is null
       and occurred_at <= now() - $1::interval
@@ -575,8 +586,10 @@ export async function invoiceExpiredOverage(ctx: Ctx, opts: { dryRun?: boolean }
         metadata: { overage_invoice_id: inv.id, org_id: inv.org_id },
       });
       await ctx.db.tx(async (db) => {
-        await db.query(`update overage_invoices set status='sent', provider_invoice_id=$2, invoice_url=$3, sent_at=now()
-          where id=$1 and status='pending'`, [inv.id, sent.id, sent.url]);
+        // invoice.paid may already have landed (a customer balance pays it on finalize): keep the
+        // Stripe id regardless, so refunds can still be matched, and only move a pending one to sent.
+        await db.query(`update overage_invoices set provider_invoice_id=$2, invoice_url=$3, sent_at=coalesce(sent_at, now()),
+          status = case when status='pending' then 'sent' else status end where id=$1`, [inv.id, sent.id, sent.url]);
         await db.query("update usage_events set reported_at=now() where overage_invoice_id=$1 and reported_at is null", [inv.id]);
       });
       out.sent++;

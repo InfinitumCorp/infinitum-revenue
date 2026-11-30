@@ -66,7 +66,13 @@ export async function invoiceMilestone(ctx: Ctx, milestoneId: string) {
   const description = m.confidential ? `Advisory services — ref ${m.engagement_id}` : `${m.engagement_title}: ${m.title}`;
   const inv = await ctx.pay.sendInvoice({ customerId: await ensureCustomerId(ctx, org), description,
     amountCents: Number(m.amount_cents), dueDays: m.due_days, metadata: { milestone_id: m.id, org_id: org.id }, idempotencyKey: `milestone_${m.id}` });
-  await ctx.db.query("update milestones set status='invoiced', provider_invoice_id=$2, invoice_url=$3 where id=$1", [m.id, inv.id, inv.url]);
+  const [set] = await ctx.db.query(`update milestones set status='invoiced', provider_invoice_id=$2, invoice_url=$3
+    where id=$1 and (status='pending' or (status='invoiced' and provider_invoice_id=$2)) returning id`, [m.id, inv.id, inv.url]);
+  if (!set) {
+    // Voided (or otherwise settled) while the invoice was being sent.
+    await audit(ctx.db, org.id, "admin", "milestone.invoice_conflict", { milestoneId: m.id, invoiceId: inv.id });
+    fail(409, "milestone_changed", `Milestone changed while it was being invoiced; void Stripe invoice ${inv.id} if it should not be paid`);
+  }
   return inv;
 }
 
@@ -94,7 +100,7 @@ export async function voidMilestone(db: Db, milestoneId: string, reason: string)
     if (m.status !== "pending") fail(409, "bad_state", `Milestone is ${m.status}; only pending milestones can be voided`);
     await tx.query("update milestones set status='void' where id=$1", [milestoneId]);
     await completeIfSettled(tx, m.engagement_id);
-    await tx.query(`update engagements e set status='cancelled' where e.id=$1 and e.status='active'
+    await tx.query(`update engagements e set status='cancelled' where e.id=$1 and e.status in ('proposed','active')
       and not exists (select 1 from milestones x where x.engagement_id=e.id and x.status <> 'void')`, [m.engagement_id]);
     await audit(tx, m.org_id, "admin", "milestone.voided", { milestoneId, reason });
     return getEngagement(tx, m.engagement_id);

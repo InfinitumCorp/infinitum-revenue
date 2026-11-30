@@ -107,6 +107,11 @@ describe.skipIf(!url).each([{ perRequest: false }, { perRequest: true }])("on re
     expect(retries.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
     expect(new Set(retries.map((r) => r.body.id)).size).toBe(1);
     expect(retries.filter((r) => r.body.replay === false)).toHaveLength(1);
+    // The same key reused for another meter at the same moment is a replay too, not a 500.
+    const mixed = await Promise.all(["scalvs_agent_task", "cndctr_execution_credit", "scalvs_agent_task"].map((meter) =>
+      call("POST", "/v1/usage", credited.apiKey, { meter, quantity: 1, idempotencyKey: "mixed-key" })));
+    expect(mixed.map((r) => r.status).filter((s) => s === 500)).toEqual([]);
+    expect(new Set(mixed.filter((r) => r.status === 200).map((r) => r.body.id)).size).toBe(1);
 
     // The same Stripe event delivered concurrently is applied once.
     const id = `evt_pg_dupe_${perRequest}`;

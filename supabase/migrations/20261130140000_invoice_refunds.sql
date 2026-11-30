@@ -8,6 +8,8 @@ alter table milestones drop constraint if exists milestones_status_check;
 alter table milestones add constraint milestones_status_check check (status in ('pending','invoiced','paid','void','refunded'));
 alter table overage_invoices drop constraint if exists overage_invoices_status_check;
 alter table overage_invoices add constraint overage_invoices_status_check check (status in ('pending','sent','paid','refunded'));
+alter table milestones add column if not exists refunded_cents bigint not null default 0;
+alter table overage_invoices add column if not exists refunded_cents bigint not null default 0;
 
 -- Row-level security on every table, with no policies: the Data API keys get
 -- nothing. The Worker connects as a privileged role over DATABASE_URL.

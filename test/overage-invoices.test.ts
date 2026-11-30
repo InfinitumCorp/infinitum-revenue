@@ -38,7 +38,8 @@ describe("late overage invoices", () => {
     await overage(a, 40, 300); await overage(a, 50, 200.4);
     await overage(a, 10, 999);                 // recent: still the meter flush's job
     await overage(a, 60, 700, { reported: true }); // reached Stripe already
-    await overage(b, 36, 120);
+    await overage(b, 37, 120);
+    await overage(b, 35.5, 900);               // past Stripe's window, but the flush might still be sending it: not yet
     await overage(tiny, 45, 20);               // below Stripe's minimum charge
 
     const dry = await admin("/v1/admin/usage/invoice-expired?dryRun=true");
@@ -56,7 +57,8 @@ describe("late overage invoices", () => {
     // Nothing is billed twice, and the meter flush stops counting them as expired.
     expect((await admin("/v1/admin/usage/invoice-expired")).body).toMatchObject({ created: 0, sent: 0 });
     expect(invoices()).toHaveLength(2);
-    expect(await billing.flushUnreportedUsage(ctx)).toMatchObject({ expired: 1, expiredCents: 20 }); // only Tiny's
+    // Left: Tiny's (below the minimum) and Beta's 35.5-day event, claimable from tomorrow.
+    expect(await billing.flushUnreportedUsage(ctx)).toMatchObject({ expired: 2, expiredCents: 920 });
 
     // The customer pays; the invoice is marked paid.
     const [inv] = await db.query("select * from overage_invoices where org_id=$1", [a]);
@@ -95,6 +97,22 @@ describe("late overage invoices", () => {
     await admin("/v1/admin/usage/invoice-expired");
     await db.query("update overage_invoices set created_at = now() - interval '2 days'");
     expect((await admin("/v1/admin/usage/invoice-expired")).body).toMatchObject({ created: 0, sent: 0, failed: 0, needsReview: 1 });
+  });
+
+  it("keeps the Stripe invoice id when the invoice is paid before the send is recorded", async () => {
+    const a = await org("Prepaid");
+    await overage(a, 40, 400);
+    const send = pay.sendInvoice.bind(pay);
+    // A customer balance pays the invoice on finalize; Stripe's invoice.paid lands before sendInvoice returns.
+    pay.sendInvoice = async (x) => {
+      const out = await send(x);
+      await db.query("update overage_invoices set status='paid', paid_at=now() where id=$1", [x.metadata.overage_invoice_id]);
+      return out;
+    };
+    await admin("/v1/admin/usage/invoice-expired");
+    const [row] = await db.query("select status, provider_invoice_id from overage_invoices where org_id=$1", [a]);
+    expect(row.status).toBe("paid");
+    expect(row.provider_invoice_id).toMatch(/^in_/);
   });
 
   it("is admin-only", async () => {
