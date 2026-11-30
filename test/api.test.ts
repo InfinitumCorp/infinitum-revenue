@@ -346,7 +346,32 @@ describe("contracts, licences, referrals", () => {
     await call("POST", `/v1/admin/milestones/${ms.id}/invoice`, ADMIN);
     expect(pay.calls.find((c) => c.op === "sendInvoice")!.args.description).not.toContain("ODIN");
     await webhook({ kind: "invoice.paid", invoiceId: "in_m", customerId: `cus_${army.orgId}`, amountCents: 25000000, metadata: { milestone_id: ms.id } } as any);
-    expect((await call("GET", "/v1/engagements", army.apiKey)).body[0].milestones[0].status).toBe("paid");
+    expect((await call("GET", "/v1/engagements", army.apiKey)).body[0]).toMatchObject({ status: "completed", milestones: [{ status: "paid" }] });
+  });
+
+  it("voids milestones that won't be billed and closes the engagement when nothing is left", async () => {
+    const corp = await signup("Scoped");
+    const e = (await call("POST", "/v1/admin/engagements", ADMIN, { orgId: corp.orgId, practice: "it_consulting", title: "Rollout",
+      milestones: [{ title: "1 Design", amountCents: 100000 }, { title: "2 Build", amountCents: 200000 }, { title: "3 Train", amountCents: 50000 }] })).body;
+    const [design, build, train] = e.milestones;
+    await call("POST", `/v1/admin/milestones/${design.id}/invoice`, ADMIN);
+    expect((await call("POST", `/v1/admin/milestones/${design.id}/void`, ADMIN, { reason: "x" })).body.error.code).toBe("bad_state");
+    expect((await call("POST", `/v1/admin/milestones/${build.id}/void`, ADMIN, {})).status).toBe(400); // reason required
+    expect((await call("POST", `/v1/admin/milestones/${build.id}/void`, ADMIN, { reason: "Client builds in-house" })).body.status).toBe("active");
+    await webhook({ kind: "invoice.paid", invoiceId: "in_d", customerId: `cus_${corp.orgId}`, amountCents: 100000, metadata: { milestone_id: design.id } } as any);
+    expect((await call("GET", "/v1/engagements", corp.apiKey)).body[0].status).toBe("active"); // training still to bill
+    const done = (await call("POST", `/v1/admin/milestones/${train.id}/void`, ADMIN, { reason: "Dropped" })).body;
+    expect(done.status).toBe("completed");
+    expect(done.milestones.map((m: any) => m.status)).toEqual(["paid", "void", "void"]);
+    expect((await call("GET", "/v1/admin/reports/revenue", ADMIN)).body.services).toEqual({ paid: 100000, outstanding: 0 });
+
+    // Nothing ever billed: voiding everything cancels it.
+    const e2 = (await call("POST", "/v1/admin/engagements", ADMIN, { orgId: corp.orgId, practice: "training", title: "Workshop",
+      milestones: [{ title: "Day 1", amountCents: 30000 }] })).body;
+    expect((await call("POST", `/v1/admin/milestones/${e2.milestones[0].id}/void`, ADMIN, { reason: "Cancelled" })).body.status).toBe("cancelled");
+    const support = (await call("GET", `/v1/admin/orgs/${corp.orgId}`, ADMIN)).body;
+    expect(support.engagements.map((x: any) => x.status).sort()).toEqual(["cancelled", "completed"]);
+    expect(support.orders).toEqual([]);
   });
 
   it("issues verifiable licences and detects tampering and revocation", async () => {

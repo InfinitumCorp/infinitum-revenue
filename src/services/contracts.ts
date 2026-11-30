@@ -70,8 +70,36 @@ export async function invoiceMilestone(ctx: Ctx, milestoneId: string) {
   return inv;
 }
 
-export const markMilestonePaid = (db: Db, milestoneId: string) =>
-  db.query("update milestones set status='paid', paid_at=now() where id=$1 and status='invoiced'", [milestoneId]);
+/** An active engagement whose milestones are all paid or void is complete. */
+async function completeIfSettled(db: Db, engagementId: string) {
+  await db.query(`update engagements e set status='completed' where e.id=$1 and e.status='active'
+    and not exists (select 1 from milestones m where m.engagement_id=e.id and m.status in ('pending','invoiced'))
+    and exists (select 1 from milestones m where m.engagement_id=e.id and m.status='paid')`, [engagementId]);
+}
+
+export async function markMilestonePaid(db: Db, milestoneId: string) {
+  const [m] = await db.query("update milestones set status='paid', paid_at=now() where id=$1 and status='invoiced' returning engagement_id", [milestoneId]);
+  if (m) await completeIfSettled(db, m.engagement_id);
+}
+
+/**
+ * Operator: drop a milestone that won't be billed (scope cut). Only before it is invoiced: an
+ * invoice already sent has to be voided in Stripe first. Voiding every remaining milestone of a
+ * partly paid engagement completes it; voiding all of them cancels it.
+ */
+export async function voidMilestone(db: Db, milestoneId: string, reason: string) {
+  return db.tx(async (tx) => {
+    const [m] = await tx.query("select m.*, e.org_id from milestones m join engagements e on e.id=m.engagement_id where m.id=$1 for update of m", [milestoneId]);
+    if (!m) fail(404, "milestone_not_found", "Milestone not found");
+    if (m.status !== "pending") fail(409, "bad_state", `Milestone is ${m.status}; only pending milestones can be voided`);
+    await tx.query("update milestones set status='void' where id=$1", [milestoneId]);
+    await completeIfSettled(tx, m.engagement_id);
+    await tx.query(`update engagements e set status='cancelled' where e.id=$1 and e.status='active'
+      and not exists (select 1 from milestones x where x.engagement_id=e.id and x.status <> 'void')`, [m.engagement_id]);
+    await audit(tx, m.org_id, "admin", "milestone.voided", { milestoneId, reason });
+    return getEngagement(tx, m.engagement_id);
+  });
+}
 
 // ------------------------------------------------------------- signed licences
 

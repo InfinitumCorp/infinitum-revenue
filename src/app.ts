@@ -189,6 +189,10 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json(await contracts.createEngagement(ctx, b), 201);
   });
   admin.post("/milestones/:id/invoice", async (c) => c.json(await contracts.invoiceMilestone(ctx, c.req.param("id"))));
+  admin.post("/milestones/:id/void", async (c) => {
+    const b = await body(c, z.object({ reason: z.string().min(1).max(500) }));
+    return c.json(await contracts.voidMilestone(db, c.req.param("id"), b.reason));
+  });
   admin.post("/orders/:id/invoice-balance", async (c) => c.json(await commerce.invoiceOrderBalance(ctx, c.req.param("id"))));
   admin.post("/orders/:id/fulfil", async (c) => c.json(await commerce.markOrderFulfilled(ctx, c.req.param("id"))));
 
@@ -213,13 +217,15 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   // Support view of one org: who it is, what it holds, what it is owed.
   admin.get("/orgs/:id", async (c) => {
     const org = await billing.getOrg(db, c.req.param("id"));
-    const [subscriptions, payouts, ent, earnings] = [
+    const [subscriptions, payouts, ent, earnings, orders, engagements] = [
       await db.query("select * from subscriptions where org_id=$1 order by updated_at desc", [org.id]),
       await db.query("select * from payouts where org_id=$1 order by created_at desc limit 20", [org.id]),
       await billing.entitlements(db, org),
       await market.earningsBalance(db, org.id),
+      await db.query("select * from orders where org_id=$1 order by created_at desc limit 20", [org.id]),
+      await contracts.listEngagements(db, org.id),
     ];
-    return c.json({ org, entitlements: ent.products, creditsCents: ent.credits_cents, earnings, subscriptions, payouts });
+    return c.json({ org, entitlements: ent.products, creditsCents: ent.credits_cents, earnings, subscriptions, payouts, orders, engagements });
   });
 
   admin.post("/payouts/retry", async (c) => c.json(await market.retryPendingBankPayouts(ctx)));

@@ -130,7 +130,7 @@ Every call that opens Stripe (`/subscriptions/checkout`, `/credits/checkout`, `/
 | `GET /v1/engagements` | Client view of engagements and milestones |
 | `POST /v1/licences/verify`, `GET /v1/licences/public-key` | Verify a signed licence (devices can verify offline with the public key) |
 | `POST /v1/webhooks/payments` | Stripe webhook (signature-verified, processed once) |
-| **Admin** | `GET orgs?q=&kind=` (find an org by id, name, email, Stripe customer or Cumulus ID), `GET orgs/:id/audit?limit=`, `GET orgs/:id` (support view: plans, credits, earnings, subscriptions, payouts), `GET payouts?status=`, `payouts/:id/settle` / `payouts/:id/fail` (token payouts), `orgs/:id/approve`, `orgs/:id/verify-defense`, `orgs/:id/usage`, `engagements`, `milestones/:id/invoice`, `orders/:id/invoice-balance`, `orders/:id/fulfil`, `licences` (issue/revoke), `usage/flush`, `usage/invoice-expired`, `reports/revenue` |
+| **Admin** | `GET orgs?q=&kind=` (find an org by id, name, email, Stripe customer or Cumulus ID), `GET orgs/:id/audit?limit=`, `GET orgs/:id` (support view: plans, credits, earnings, subscriptions, payouts, orders, engagements), `GET payouts?status=`, `payouts/:id/settle` / `payouts/:id/fail` (token payouts), `orgs/:id/approve`, `orgs/:id/verify-defense`, `orgs/:id/usage`, `engagements`, `milestones/:id/invoice`, `milestones/:id/void` (`reason`; pending only), `orders/:id/invoice-balance`, `orders/:id/fulfil`, `licences` (issue/revoke), `usage/flush`, `usage/invoice-expired`, `reports/revenue` |
 
 Product backends (SCALVS.ai, Cumulus, etc.) report usage with `POST /v1/admin/orgs/:orgId/usage` using the admin key, and gate
 features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
