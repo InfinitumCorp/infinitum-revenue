@@ -176,6 +176,33 @@ describe("hardware", () => {
     expect((await call("POST", `/v1/admin/orders/${o.body.orderId}/fulfil`, ADMIN)).body.status).toBe("fulfilled");
     expect((await call("POST", "/v1/orders", apiKey, { items: [{ sku: "daemon_warden_site", quantity: 1 }] })).body.error.code).toBe("contact_sales");
   });
+
+  it("closes orders, missions and licences whose Checkout expired unpaid", async () => {
+    const buyer = await signup("Abandoner");
+    const seller = await signup("Waiting", "individual");
+    const o = (await call("POST", "/v1/orders", buyer.apiKey, { items: [{ sku: "orbis_kit", quantity: 1 }] })).body;
+    const oSession = lastCheckout();
+    const m = (await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "T", brief: "B", permittedUse: "accessibility_mapping", rewardCents: 500, slots: 1 })).body;
+    await call("POST", "/v1/consents", seller.apiKey, { product: "hrvst" });
+    const a = (await call("POST", "/v1/marketplace/assets", seller.apiKey, { product: "hrvst", title: "A", permittedUses: ["retail_analytics"], priceCents: 500, contentHash: "sha256:" + "9".repeat(64) })).body;
+    const l = (await call("POST", `/v1/marketplace/assets/${a.id}/licence`, buyer.apiKey, { use: "retail_analytics" })).body;
+    const sessionOf = async (table: string, id: string) => (await db.query(`select provider_session_id from ${table} where id=$1`, [id]))[0].provider_session_id;
+
+    // An expiry for some other session of the same order (say, an earlier attempt) changes nothing.
+    expect((await webhook({ kind: "checkout.expired", sessionId: "cs_other", purpose: "order", ref: o.orderId, orgId: buyer.orgId } as any)).closed).toBe(false);
+    for (const [purpose, ref, table] of [["order", o.orderId, "orders"], ["mission", m.missionId, "missions"], ["licence", l.licenceId, "asset_licences"]])
+      expect((await webhook({ kind: "checkout.expired", sessionId: await sessionOf(table, ref), purpose, ref, orgId: buyer.orgId } as any)).closed).toBe(true);
+    expect(oSession.ref).toBe(o.orderId);
+
+    expect((await call("GET", "/v1/orders", buyer.apiKey)).body[0].status).toBe("cancelled");
+    expect((await call("GET", "/v1/missions", buyer.apiKey)).body[0].status).toBe("cancelled");
+    expect((await call("GET", "/v1/me/licences", buyer.apiKey)).body).toEqual([]);
+    // A paid order is never cancelled by a stray expiry.
+    const paid = (await call("POST", "/v1/orders", buyer.apiKey, { items: [{ sku: "orbis_kit", quantity: 1 }] })).body;
+    const ps = await sessionOf("orders", paid.orderId);
+    await webhook({ kind: "checkout.completed", sessionId: ps, purpose: "order", ref: paid.orderId, orgId: buyer.orgId, amountCents: paid.dueNowCents } as any);
+    expect((await webhook({ kind: "checkout.expired", sessionId: ps, purpose: "order", ref: paid.orderId, orgId: buyer.orgId } as any)).closed).toBe(false);
+  });
 });
 
 describe("data marketplace", () => {

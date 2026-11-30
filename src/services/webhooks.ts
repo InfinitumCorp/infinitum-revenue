@@ -23,6 +23,17 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
         else if (e.purpose === "licence") await activateLicence(db, e.ref);
         else if (e.purpose === "mission") await fundMission(db, e.ref);
         break;
+      case "checkout.expired": {
+        // Only the session that was abandoned: a newer checkout for the same thing is left alone.
+        const closed = e.purpose === "order"
+          ? await db.query("update orders set status='cancelled' where id=$1 and status='pending_payment' and provider_session_id=$2 returning id", [e.ref, e.sessionId])
+          : e.purpose === "mission"
+          ? await db.query("update missions set status='cancelled' where id=$1 and status='pending_funding' and provider_session_id=$2 returning id", [e.ref, e.sessionId])
+          : e.purpose === "licence"
+          ? await db.query("delete from asset_licences where id=$1 and status='pending_payment' and provider_session_id=$2 returning id", [e.ref, e.sessionId])
+          : [];
+        return { duplicate: false, closed: closed.length > 0 };
+      }
       case "invoice.paid": {
         if (e.metadata.milestone_id) await markMilestonePaid(db, e.metadata.milestone_id);
         if (e.metadata.order_id) await markOrderBalancePaid(db, e.metadata.order_id);

@@ -13,6 +13,8 @@ export type PaymentEvent =
       status: string; quantity: number; periodStart: Date | null; periodEnd: Date | null; cancelAtPeriodEnd: boolean;
       occurredAt?: Date | string | null }
   | { kind: "checkout.completed"; eventId: string; sessionId: string; paymentIntentId?: string; purpose: string; ref: string; orgId: string; amountCents: number }
+  /** A one-off Checkout the customer never paid; Stripe expires it after 24 hours. */
+  | { kind: "checkout.expired"; eventId: string; sessionId: string; purpose: string; ref: string; orgId: string }
   | { kind: "invoice.paid"; eventId: string; invoiceId: string; customerId: string; amountCents: number; metadata: Record<string, string> }
   | { kind: "invoice.failed"; eventId: string; invoiceId: string; customerId: string; providerSubscriptionId?: string }
   /** amountCents is the CUMULATIVE amount refunded on the payment so far. */
@@ -240,6 +242,9 @@ export class StripePayments implements PaymentProvider {
         if (o.mode !== "payment" || o.payment_status !== "paid") return { kind: "ignored", eventId: e.id, type: e.type };
         return { kind: "checkout.completed", eventId: e.id, sessionId: o.id, paymentIntentId: o.payment_intent ?? undefined, purpose: o.metadata?.purpose,
           ref: o.metadata?.ref, orgId: o.metadata?.org_id, amountCents: o.amount_total ?? 0 };
+      case "checkout.session.expired":
+        if (o.mode !== "payment" || !o.metadata?.purpose) return { kind: "ignored", eventId: e.id, type: e.type };
+        return { kind: "checkout.expired", eventId: e.id, sessionId: o.id, purpose: o.metadata.purpose, ref: o.metadata.ref, orgId: o.metadata.org_id };
       case "invoice.paid":
         return { kind: "invoice.paid", eventId: e.id, invoiceId: o.id, customerId: o.customer,
           amountCents: o.amount_paid ?? 0, metadata: o.metadata ?? {} };

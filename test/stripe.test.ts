@@ -83,6 +83,9 @@ describe("StripePayments.parseWebhook", () => {
       paymentIntentId: "pi_1", purpose: "credits", ref: "credits_25", orgId: "org_1", amountCents: 2500 });
     expect((await parse("checkout.session.completed", { ...session, mode: "subscription" })).kind).toBe("ignored");
     expect((await parse("checkout.session.completed", { ...session, payment_status: "unpaid" })).kind).toBe("ignored");
+    expect(await parse("checkout.session.expired", { ...session, payment_status: "unpaid" })).toMatchObject({
+      kind: "checkout.expired", sessionId: "cs_1", purpose: "credits", ref: "credits_25", orgId: "org_1" });
+    expect((await parse("checkout.session.expired", { ...session, mode: "subscription" })).kind).toBe("ignored");
   });
 
   it("completes delayed payment methods when the async payment succeeds", async () => {
