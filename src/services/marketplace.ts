@@ -149,10 +149,13 @@ export async function submitToMission(db: Db, contributor: Org, missionId: strin
 
 export async function reviewSubmission(db: Db, buyer: Org, submissionId: string, accept: boolean) {
   return db.tx(async (tx) => {
-    const [s] = await tx.query(`select s.*, m.buyer_org_id, m.reward_cents, m.slots, m.slots_filled, m.product, m.permitted_use
+    const [s] = await tx.query(`select s.*, m.buyer_org_id, m.reward_cents, m.slots, m.slots_filled, m.product, m.permitted_use,
+        m.status as mission_status
       from mission_submissions s join missions m on m.id=s.mission_id where s.id=$1 for update of m`, [submissionId]);
     if (!s || s.buyer_org_id !== buyer.id) fail(404, "submission_not_found", "Submission not found");
     if (s.status !== "submitted") fail(409, "already_reviewed", "Submission already reviewed");
+    // A cancelled mission's unspent budget has gone back to the buyer, so nothing is left to pay a reward from.
+    if (accept && s.mission_status !== "open") fail(409, "mission_not_open", `Mission is ${s.mission_status}; no budget is left to pay a reward`);
     if (!accept) {
       await tx.query("update mission_submissions set status='rejected' where id=$1", [submissionId]);
       return { status: "rejected" };

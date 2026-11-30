@@ -94,6 +94,14 @@ describe.skipIf(!url).each([{ perRequest: false }, { perRequest: true }])("on re
     expect(uses.filter((u) => u.status === 200)).toHaveLength(10); // scalvs_free includes 100
     expect(uses.filter((u) => u.status === 402)).toHaveLength(2);
 
+    // A client retrying the same call before the first answer came back gets the same event, not a 500.
+    const credited = (await call("POST", "/v1/signup", undefined, { name: "Retry" })).body;
+    const retries = await Promise.all(Array.from({ length: 5 }, () =>
+      call("POST", "/v1/usage", credited.apiKey, { meter: "scalvs_agent_task", quantity: 5, idempotencyKey: "same-key" })));
+    expect(retries.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+    expect(new Set(retries.map((r) => r.body.id)).size).toBe(1);
+    expect(retries.filter((r) => r.body.replay === false)).toHaveLength(1);
+
     // The same Stripe event delivered concurrently is applied once.
     const id = `evt_pg_dupe_${perRequest}`;
     const e = { eventId: id, kind: "checkout.completed", sessionId: `cs_d_${perRequest}`, paymentIntentId: `pi_d_${perRequest}`, purpose: "credits", ref: "credits_25", orgId: user.orgId, amountCents: 2500 };

@@ -271,9 +271,14 @@ export async function recordUsage(ctx: Ctx, org: Org, a: { meter: string; quanti
   if (!(a.quantity <= MAX_USAGE_PER_EVENT)) fail(400, "bad_quantity", `quantity must be at most ${MAX_USAGE_PER_EVENT} per event`);
 
   const result = await ctx.db.tx(async (db) => {
-    const [dupe] = await db.query("select * from usage_events where org_id=$1 and idempotency_key=$2", [org.id, a.idempotencyKey]);
+    const findDupe = async () =>
+      (await db.query("select * from usage_events where org_id=$1 and idempotency_key=$2", [org.id, a.idempotencyKey]))[0];
+    const dupe = await findDupe();
     if (dupe) return { event: dupe, replay: true, overageQty: 0 };
     await db.query("select pg_advisory_xact_lock(hashtext($1))", [`${org.id}:${meter.id}`]);
+    // A retry sent while the first attempt was still running waited on the lock above; answer it as a replay.
+    const raced = await findDupe();
+    if (raced) return { event: raced, replay: true, overageQty: 0 };
 
     const { plan, sub } = await effectivePlan(db, org.id, meter.product);
     const { start, end } = periodFor(sub);
