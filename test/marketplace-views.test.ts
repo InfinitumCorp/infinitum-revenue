@@ -95,4 +95,24 @@ describe("the org's own marketplace records", () => {
     expect((await call("POST", `/v1/marketplace/assets/${a.id}/licence`, buyer.apiKey, { use: "retail_analytics" })).status).toBe(404);
     expect((await call("GET", "/v1/me/licences", buyer.apiKey)).body[0]).toMatchObject({ asset_id: a.id, status: "active" });
   });
+
+  it("won't accept a submission whose contributor has since withdrawn consent", async () => {
+    const buyer = await signup("Consentful");
+    const seller = await signup("Changed Mind", "individual");
+    const m = (await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "Ramps", brief: "B",
+      permittedUse: "accessibility_mapping", rewardCents: 1000, slots: 1 })).body;
+    await webhook({ kind: "checkout.completed", sessionId: "cs", paymentIntentId: "pi_cw", purpose: "mission", ref: m.missionId, orgId: buyer.orgId, amountCents: 1200 });
+    await call("POST", "/v1/consents", seller.apiKey, { product: "hrvst" });
+    const asset = (await call("POST", "/v1/marketplace/assets", seller.apiKey, { product: "hrvst", title: "R",
+      permittedUses: ["accessibility_mapping"], priceCents: 500, contentHash: hash("f") })).body;
+    const sub = (await call("POST", `/v1/missions/${m.missionId}/submissions`, seller.apiKey, { assetId: asset.id })).body;
+    await call("DELETE", "/v1/consents/hrvst", seller.apiKey);
+
+    const r = await call("POST", `/v1/submissions/${sub.id}/review`, buyer.apiKey, { accept: true });
+    expect(r.status).toBe(409);
+    expect(r.body.error.code).toBe("asset_withdrawn");
+    expect((await call("GET", "/v1/me/licences", buyer.apiKey)).body).toEqual([]);
+    expect((await call("GET", "/v1/missions", buyer.apiKey)).body[0]).toMatchObject({ slots_filled: 0, status: "open" });
+    expect((await call("POST", `/v1/submissions/${sub.id}/review`, buyer.apiKey, { accept: false })).body.status).toBe("rejected");
+  });
 });

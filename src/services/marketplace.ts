@@ -174,6 +174,9 @@ export async function reviewSubmission(db: Db, buyer: Org, submissionId: string,
       return { status: "rejected" };
     }
     if (s.slots_filled >= s.slots) fail(409, "mission_full", "All mission slots are filled");
+    // Consent can be withdrawn (or the asset delisted) after submitting; then it can't be licensed.
+    const [live] = await tx.query(`select 1 from data_assets a where a.id=$1 and ${LIVE_ASSET}`, [s.asset_id]);
+    if (!live) fail(409, "asset_withdrawn", "The contributor has withdrawn this asset; reject the submission instead");
     await tx.query("update mission_submissions set status='accepted' where id=$1", [submissionId]);
     await tx.query(`update missions set slots_filled=slots_filled+1,
       status = case when slots_filled+1 >= slots then 'closed' else status end where id=$1`, [s.mission_id]);
