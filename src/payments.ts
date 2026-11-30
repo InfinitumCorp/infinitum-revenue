@@ -224,11 +224,15 @@ export class StripePayments implements PaymentProvider {
       case "customer.subscription.updated":
       case "customer.subscription.deleted": {
         const planItem = o.items?.data?.find((i: any) => !i.price?.recurring?.meter) ?? o.items?.data?.[0];
+        // The price says which plan it is now. metadata.plan_id is only what was bought at Checkout and
+        // goes stale when the customer switches plans in the billing portal.
+        const priceKey: string | undefined = planItem?.price?.lookup_key ?? undefined;
+        const pricedPlan = priceKey?.startsWith("inf_") && !priceKey.startsWith("inf_meter_") ? priceKey.slice(4) : undefined;
         const ps = planItem?.current_period_start ?? o.current_period_start;
         const pe = planItem?.current_period_end ?? o.current_period_end;
         return {
           kind: "subscription.updated", eventId: e.id, providerSubscriptionId: o.id,
-          orgId: o.metadata?.org_id, planId: o.metadata?.plan_id,
+          orgId: o.metadata?.org_id, planId: (pricedPlan && getPlan(pricedPlan) ? pricedPlan : undefined) ?? o.metadata?.plan_id,
           status: e.type === "customer.subscription.deleted" ? "canceled" : o.status,
           quantity: planItem?.quantity ?? 1,
           periodStart: ps ? new Date(ps * 1000) : null, periodEnd: pe ? new Date(pe * 1000) : null,

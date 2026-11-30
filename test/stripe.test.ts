@@ -76,6 +76,19 @@ describe("StripePayments.parseWebhook", () => {
     expect((await parse("customer.subscription.deleted", sub))).toMatchObject({ status: "canceled" });
   });
 
+  it("takes the plan from the current price, so billing-portal plan switches reach entitlements", async () => {
+    const item = (lookup_key: string | null, meter?: string) =>
+      ({ quantity: 1, price: { lookup_key, recurring: meter ? { meter } : {} }, current_period_start: 1, current_period_end: 2 });
+    const sub = (items: any[]) => ({ id: "sub_p", status: "active", metadata: { org_id: "org_1", plan_id: "scalvs_pro" }, items: { data: items } });
+    // Bought scalvs_pro at Checkout, then switched in the portal: metadata still says scalvs_pro.
+    expect(await parse("customer.subscription.updated", sub([item("inf_meter_scalvs_agent_task", "mtr"), item("inf_scalvs_team")])))
+      .toMatchObject({ planId: "scalvs_team" });
+    // No lookup key, an unknown plan, or only a meter price: fall back to the metadata.
+    expect(await parse("customer.subscription.updated", sub([item(null)]))).toMatchObject({ planId: "scalvs_pro" });
+    expect(await parse("customer.subscription.updated", sub([item("inf_retired_plan")]))).toMatchObject({ planId: "scalvs_pro" });
+    expect(await parse("customer.subscription.updated", sub([item("other_key")]))).toMatchObject({ planId: "scalvs_pro" });
+  });
+
   it("maps paid one-off checkouts and ignores subscription and unpaid ones", async () => {
     const session = { id: "cs_1", mode: "payment", payment_status: "paid", payment_intent: "pi_1", amount_total: 2500,
       metadata: { org_id: "org_1", purpose: "credits", ref: "credits_25" } };
