@@ -68,12 +68,15 @@ export async function startRetainer(ctx: Ctx, engagementId: string, a: { title: 
   if (!e) fail(404, "engagement_not_found", "Engagement not found");
   if (e.status === "cancelled") fail(409, "bad_state", "Engagement is cancelled");
   if (!Number.isInteger(a.amountCents) || a.amountCents <= 0) fail(400, "bad_amount", "amountCents must be a positive integer");
-  const [live] = await ctx.db.query("select id from retainers where engagement_id=$1 and status = any($2)", [engagementId, LIVE_RETAINER]);
-  if (live) fail(409, "retainer_exists", `Engagement already has retainer ${live.id}; end it first`);
   const org = await getOrg(ctx.db, e.org_id);
   const id = newId("ret");
-  await ctx.db.query("insert into retainers (id, engagement_id, org_id, title, amount_cents, interval) values ($1,$2,$3,$4,$5,$6)",
-    [id, e.id, org.id, a.title, a.amountCents, a.interval]);
+  await ctx.db.tx(async (tx) => {
+    await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`retainer:${engagementId}`]);
+    const [live] = await tx.query("select id from retainers where engagement_id=$1 and status = any($2)", [engagementId, LIVE_RETAINER]);
+    if (live) fail(409, "retainer_exists", `Engagement already has retainer ${live.id}; end it first`);
+    await tx.query("insert into retainers (id, engagement_id, org_id, title, amount_cents, interval) values ($1,$2,$3,$4,$5,$6)",
+      [id, e.id, org.id, a.title, a.amountCents, a.interval]);
+  });
   const name = e.confidential ? `Managed services — ref ${e.id}` : `${e.title}: ${a.title}`;
   try {
     const sub = await ctx.pay.createRetainer({ customerId: await ensureCustomerId(ctx, org), orgId: org.id, retainerId: id, name,
