@@ -4,7 +4,7 @@ import type { PaymentEvent } from "../payments.js";
 import { applyCreditTopup, markOverageInvoicePaid, upsertSubscription } from "./billing.js";
 import { markOrderBalancePaid, markOrderCheckoutPaid } from "./commerce.js";
 import { activateLicence, fundMission } from "./marketplace.js";
-import { applyReferralCommission, markMilestonePaid, reverseReferralCommission } from "./contracts.js";
+import { applyReferralCommission, applyRetainerEvent, markMilestonePaid, reverseReferralCommission } from "./contracts.js";
 import { applyInvoiceRefund, applyRefund, oweRefund, recordPayment, sendAutomaticRefunds } from "./refunds.js";
 
 export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
@@ -23,6 +23,7 @@ function processEvent(ctx: Ctx, e: PaymentEvent): Promise<Record<string, any>> {
 
     switch (e.kind) {
       case "subscription.updated": {
+        if (e.retainerId) return { duplicate: false, ...(await applyRetainerEvent(db, { ...e, retainerId: e.retainerId }) ? {} : { stale: true }) };
         const [before] = await db.query("select status from subscriptions where provider_subscription_id=$1", [e.providerSubscriptionId]);
         if (!(await upsertSubscription(db, e))) return { duplicate: false, stale: true };
         const becameLive = !before || !["active", "trialing"].includes(before.status);

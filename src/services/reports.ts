@@ -11,6 +11,8 @@ export async function revenueReport(db: Db) {
     const monthly = (p.priceCents * s.quantity) / (p.interval === "year" ? 12 : 1);
     mrrByProduct[s.product] = (mrrByProduct[s.product] ?? 0) + monthly;
   }
+  const [ret] = await db.query(`select coalesce(sum(case when interval='year' then amount_cents / 12.0 else amount_cents end),0)::float8 as mrr,
+      count(*)::int as n from retainers where status in ('active','past_due')`);
   const [usage] = await db.query(`select
       coalesce(sum(cost_cents) filter (where billed_as='overage'),0)::float8 as overage,
       coalesce(sum(cost_cents) filter (where billed_as='credits'),0)::float8 as credits
@@ -31,10 +33,12 @@ export async function revenueReport(db: Db) {
   const [refunds] = await db.query(`select
       (select coalesce(sum(refunded_cents),0) from payments)::bigint as checkout,
       ((select coalesce(sum(refunded_cents),0) from milestones) + (select coalesce(sum(refunded_cents),0) from overage_invoices))::bigint as invoices`);
-  const mrr = Object.values(mrrByProduct).reduce((a, b) => a + b, 0);
+  const retainerMrr = Number(ret.mrr);
+  const mrr = Object.values(mrrByProduct).reduce((a, b) => a + b, 0) + retainerMrr;
   return {
     currency: "usd", unit: "cents",
-    recurring: { mrr: Math.round(mrr), arr: Math.round(mrr * 12), byProduct: mrrByProduct },
+    recurring: { mrr: Math.round(mrr), arr: Math.round(mrr * 12), byProduct: mrrByProduct,
+      retainers: { mrr: Math.round(retainerMrr), count: Number(ret.n) } },
     usageThisMonth: { overage: usage.overage, prepaidCreditsConsumed: usage.credits },
     lateOverage: { invoiced: Number(late.invoiced), paid: Number(late.paid), unsent: Number(late.unsent) },
     /** All-time money returned: one-off Checkout payments, and our own invoices (milestones, late overage). */

@@ -348,3 +348,25 @@ create table if not exists automatic_refunds (
 alter table asset_licences drop constraint if exists asset_licences_status_check;
 alter table asset_licences add constraint asset_licences_status_check check (status in ('pending_payment','active','refund_pending','refunded'));
 `;
+
+/**
+ * Managed-service retainers (30 Nov 2026): an engagement handed over as a recurring Stripe
+ * subscription, billed by invoice. Not a catalog plan, so it lives beside subscriptions.
+ */
+export const RETAINERS_SQL = String.raw`
+create table if not exists retainers (
+  id text primary key,
+  engagement_id text not null references engagements(id),
+  org_id text not null references orgs(id),
+  title text not null,
+  amount_cents bigint not null check (amount_cents > 0),
+  interval text not null check (interval in ('month','year')),
+  status text not null default 'incomplete',   -- Stripe subscription status
+  provider_subscription_id text unique,
+  current_period_end timestamptz,
+  cancel_at_period_end boolean not null default false,
+  provider_event_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists retainers_engagement_idx on retainers(engagement_id);
+`;

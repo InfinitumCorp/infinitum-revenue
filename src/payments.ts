@@ -11,7 +11,7 @@ export type PaymentEvent =
   /** occurredAt is when the provider created the event; events can arrive out of order. */
   | { kind: "subscription.updated"; eventId: string; providerSubscriptionId: string; orgId: string; planId: string;
       status: string; quantity: number; periodStart: Date | null; periodEnd: Date | null; cancelAtPeriodEnd: boolean;
-      occurredAt?: Date | string | null }
+      occurredAt?: Date | string | null; retainerId?: string }
   | { kind: "checkout.completed"; eventId: string; sessionId: string; paymentIntentId?: string; purpose: string; ref: string; orgId: string; amountCents: number }
   /** A one-off Checkout the customer never paid; Stripe expires it after 24 hours. */
   | { kind: "checkout.expired"; eventId: string; sessionId: string; purpose: string; ref: string; orgId: string }
@@ -50,6 +50,14 @@ export interface PaymentProvider {
   connectOnboarding(a: { existingAccountId?: string | null; email?: string | null; returnUrl: string }): Promise<{ accountId: string; url: string }>;
   transfer(a: { destination: string; amountCents: number; idempotencyKey: string }): Promise<{ id: string }>;
   refund(a: { paymentIntentId: string; amountCents: number; idempotencyKey: string }): Promise<{ id: string }>;
+  /**
+   * A recurring subscription at a custom price, billed by invoice (managed-service retainers).
+   * Safe to call again with the same idempotencyKey (within 24 hours).
+   */
+  createRetainer(a: { customerId: string; orgId: string; retainerId: string; name: string; amountCents: number;
+    interval: "month" | "year"; dueDays: number; idempotencyKey: string }): Promise<{ id: string }>;
+  /** Ends a retainer at the close of the period already invoiced. */
+  endRetainer(subscriptionId: string): Promise<void>;
   /** Closes an open Checkout session so it can no longer be paid. Already closed is fine. */
   expireCheckout(sessionId: string): Promise<void>;
   parseWebhook(rawBody: string, signature: string | undefined): Promise<PaymentEvent>;
@@ -200,6 +208,22 @@ export class StripePayments implements PaymentProvider {
     }
   }
 
+  async createRetainer(a: Parameters<PaymentProvider["createRetainer"]>[0]) {
+    // Subscription prices need a product id, so the product comes first; both steps are keyed.
+    const product = await this.stripe.products.create({ name: a.name, metadata: { retainer_id: a.retainerId, org_id: a.orgId } },
+      { idempotencyKey: `${a.idempotencyKey}:product` });
+    const sub = await this.stripe.subscriptions.create({
+      customer: a.customerId, collection_method: "send_invoice", days_until_due: a.dueDays,
+      items: [{ price_data: { currency: "usd", product: product.id, unit_amount: a.amountCents, recurring: { interval: a.interval } } }],
+      metadata: { org_id: a.orgId, retainer_id: a.retainerId },
+    }, { idempotencyKey: `${a.idempotencyKey}:subscription` });
+    return { id: sub.id };
+  }
+
+  async endRetainer(subscriptionId: string) {
+    await this.stripe.subscriptions.update(subscriptionId, { cancel_at_period_end: true });
+  }
+
   async expireCheckout(sessionId: string) {
     try {
       await this.stripe.checkout.sessions.expire(sessionId);
@@ -253,6 +277,7 @@ export class StripePayments implements PaymentProvider {
           periodStart: ps ? new Date(ps * 1000) : null, periodEnd: pe ? new Date(pe * 1000) : null,
           cancelAtPeriodEnd: !!o.cancel_at_period_end,
           occurredAt: e.created ? new Date(e.created * 1000) : null,
+          ...(o.metadata?.retainer_id ? { retainerId: o.metadata.retainer_id } : {}),
         };
       }
       // Delayed methods (ACH, SEPA, bank transfer) complete unpaid, then send async_payment_succeeded.
@@ -343,6 +368,8 @@ export class FakePayments implements PaymentProvider {
   async transfer(a: any) { return this.rec("transfer", a, { id: this.id("tr") }); }
   async refund(a: any) { return this.rec("refund", a, { id: this.id("re") }); }
   async expireCheckout(sessionId: string) { this.rec("expireCheckout", { sessionId }, undefined); }
+  async createRetainer(a: any) { return this.rec("createRetainer", a, { id: `sub_retainer_${a.retainerId}` }); }
+  async endRetainer(subscriptionId: string) { this.rec("endRetainer", { subscriptionId }, undefined); }
   /** Test webhooks are plain JSON PaymentEvents; the signature must equal "test". */
   async parseWebhook(raw: string, sig: string | undefined) {
     if (sig !== "test") throw new Error("bad signature");

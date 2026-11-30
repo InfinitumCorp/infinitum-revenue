@@ -74,6 +74,8 @@ describe("StripePayments.parseWebhook", () => {
     expect(e.periodStart?.toISOString()).toBe(new Date(1_700_000_000_000).toISOString());
     expect(e.occurredAt instanceof Date && Math.abs(e.occurredAt.getTime() - Date.now()) < 60_000).toBe(true);
     expect((await parse("customer.subscription.deleted", sub))).toMatchObject({ status: "canceled" });
+    expect((await parse("customer.subscription.updated", { ...sub, metadata: { org_id: "org_1", retainer_id: "ret_9" } }))).toMatchObject({ retainerId: "ret_9" });
+    expect((await parse("customer.subscription.updated", sub)) as any).not.toHaveProperty("retainerId");
   });
 
   it("takes the plan from the current price, so billing-portal plan switches reach entitlements", async () => {
@@ -241,6 +243,27 @@ describe("StripePayments outbound calls", () => {
     expect(reqs[0].params.get("collection_method")).toBe("send_invoice");
     expect(reqs[0].params.get("metadata[milestone_id]")).toBe("ms_1");
     expect(reqs[2].params.get("amount")).toBe("500000");
+  });
+
+  it("creates a retainer as an invoiced subscription on its own product, each step keyed, and ends it at period end", async () => {
+    const { pay, reqs } = fakeStripe({
+      "POST /v1/products": () => ({ id: "prod_r" }),
+      "POST /v1/subscriptions": () => ({ id: "sub_r", status: "active" }),
+      "POST /v1/subscriptions/sub_r": () => ({ id: "sub_r", cancel_at_period_end: true }),
+    });
+    expect(await pay.createRetainer({ customerId: "cus_1", orgId: "org_1", retainerId: "ret_1", name: "Ops: managed SOC", amountCents: 1200000,
+      interval: "month", dueDays: 15, idempotencyKey: "retainer_ret_1" })).toEqual({ id: "sub_r" });
+    expect(reqs.map((r) => `${r.method} ${r.path} ${r.headers["idempotency-key"]}`)).toEqual([
+      "POST /v1/products retainer_ret_1:product", "POST /v1/subscriptions retainer_ret_1:subscription"]);
+    const sub = reqs[1].params;
+    expect(Object.fromEntries([...sub.entries()])).toMatchObject({
+      customer: "cus_1", collection_method: "send_invoice", days_until_due: "15",
+      "items[0][price_data][product]": "prod_r", "items[0][price_data][unit_amount]": "1200000",
+      "items[0][price_data][recurring][interval]": "month", "items[0][price_data][currency]": "usd",
+      "metadata[retainer_id]": "ret_1", "metadata[org_id]": "org_1" });
+    await pay.endRetainer("sub_r");
+    expect(reqs[2]).toMatchObject({ method: "POST", path: "/v1/subscriptions/sub_r" });
+    expect(reqs[2].params.get("cancel_at_period_end")).toBe("true");
   });
 
   it("resumes an invoice that was finalized before a failure, without adding a second item", async () => {

@@ -49,7 +49,66 @@ export async function getEngagement(db: Db, id: string) {
   const [e] = await db.query("select * from engagements where id=$1", [id]);
   if (!e) fail(404, "engagement_not_found", "Engagement not found");
   e.milestones = await db.query("select * from milestones where engagement_id=$1 order by title", [id]);
+  e.retainers = await db.query(`select id, title, amount_cents, interval, status, current_period_end, cancel_at_period_end, created_at
+    from retainers where engagement_id=$1 order by created_at`, [id]);
   return e;
+}
+
+// ------------------------------------------------------------- managed-service retainers
+
+const LIVE_RETAINER = ["incomplete", "trialing", "active", "past_due", "unpaid"];
+
+/**
+ * Operator: hand an engagement over as a managed-service retainer, a recurring subscription
+ * billed by invoice. One live retainer per engagement. The confidential practices get a neutral
+ * name on the invoice, as their milestones do.
+ */
+export async function startRetainer(ctx: Ctx, engagementId: string, a: { title: string; amountCents: number; interval: "month" | "year"; dueDays?: number }) {
+  const [e] = await ctx.db.query("select * from engagements where id=$1", [engagementId]);
+  if (!e) fail(404, "engagement_not_found", "Engagement not found");
+  if (e.status === "cancelled") fail(409, "bad_state", "Engagement is cancelled");
+  if (!Number.isInteger(a.amountCents) || a.amountCents <= 0) fail(400, "bad_amount", "amountCents must be a positive integer");
+  const [live] = await ctx.db.query("select id from retainers where engagement_id=$1 and status = any($2)", [engagementId, LIVE_RETAINER]);
+  if (live) fail(409, "retainer_exists", `Engagement already has retainer ${live.id}; end it first`);
+  const org = await getOrg(ctx.db, e.org_id);
+  const id = newId("ret");
+  await ctx.db.query("insert into retainers (id, engagement_id, org_id, title, amount_cents, interval) values ($1,$2,$3,$4,$5,$6)",
+    [id, e.id, org.id, a.title, a.amountCents, a.interval]);
+  const name = e.confidential ? `Managed services — ref ${e.id}` : `${e.title}: ${a.title}`;
+  try {
+    const sub = await ctx.pay.createRetainer({ customerId: await ensureCustomerId(ctx, org), orgId: org.id, retainerId: id, name,
+      amountCents: a.amountCents, interval: a.interval, dueDays: a.dueDays ?? 30, idempotencyKey: `retainer_${id}` });
+    // The subscription webhook may already have filled in the status; only add the id.
+    await ctx.db.query("update retainers set provider_subscription_id=$2 where id=$1", [id, sub.id]);
+  } catch (err) {
+    // Nothing was billed: drop the row so the operator can try again cleanly.
+    await ctx.db.query("delete from retainers where id=$1 and provider_subscription_id is null", [id]);
+    throw err;
+  }
+  await audit(ctx.db, org.id, "admin", "retainer.started", { retainerId: id, engagementId, amountCents: a.amountCents, interval: a.interval });
+  return (await ctx.db.query("select * from retainers where id=$1", [id]))[0];
+}
+
+/** Operator: end a retainer when the period already invoiced runs out. */
+export async function endRetainer(ctx: Ctx, retainerId: string) {
+  const [r] = await ctx.db.query("select * from retainers where id=$1", [retainerId]);
+  if (!r) fail(404, "retainer_not_found", "Retainer not found");
+  if (!LIVE_RETAINER.includes(r.status) || !r.provider_subscription_id) fail(409, "bad_state", `Retainer is ${r.status}`);
+  await ctx.pay.endRetainer(r.provider_subscription_id);
+  await ctx.db.query("update retainers set cancel_at_period_end=true where id=$1", [retainerId]);
+  await audit(ctx.db, r.org_id, "admin", "retainer.ending", { retainerId });
+  return (await ctx.db.query("select * from retainers where id=$1", [retainerId]))[0];
+}
+
+/** Applies a Stripe subscription event for a retainer, skipping events older than the last one applied. */
+export async function applyRetainerEvent(db: Db, e: { retainerId: string; providerSubscriptionId: string; status: string;
+  periodEnd: Date | null; cancelAtPeriodEnd: boolean; occurredAt?: Date | string | null }) {
+  const at = e.occurredAt ? new Date(e.occurredAt) : null;
+  const rows = await db.query(`update retainers set status=$2, provider_subscription_id=coalesce(provider_subscription_id, $3),
+      current_period_end=coalesce($4, current_period_end), cancel_at_period_end=$5, provider_event_at=coalesce($6, provider_event_at)
+    where id=$1 and status <> 'canceled' and ($6::timestamptz is null or provider_event_at is null or $6 >= provider_event_at) returning id`,
+    [e.retainerId, e.status, e.providerSubscriptionId, e.periodEnd, e.cancelAtPeriodEnd, at]);
+  return rows.length > 0;
 }
 
 export const listEngagements = async (db: Db, orgId: string) => {

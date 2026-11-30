@@ -198,6 +198,12 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
       milestones: z.array(z.object({ title: z.string().min(1).max(200), amountCents: z.number().int(), dueDays: z.number().int().min(0).max(120).optional() })).min(1).max(100) }));
     return c.json(await contracts.createEngagement(ctx, b), 201);
   });
+  admin.post("/engagements/:id/retainer", async (c) => {
+    const b = await body(c, z.object({ title: z.string().min(1).max(200), amountCents: z.number().int().positive().max(99_999_999),
+      interval: z.enum(["month", "year"]).default("month"), dueDays: z.number().int().min(0).max(120).optional() }));
+    return c.json(await contracts.startRetainer(ctx, c.req.param("id"), b), 201);
+  });
+  admin.post("/retainers/:id/end", async (c) => c.json(await contracts.endRetainer(ctx, c.req.param("id"))));
   admin.post("/milestones/:id/invoice", async (c) => c.json(await contracts.invoiceMilestone(ctx, c.req.param("id"))));
   admin.post("/milestones/:id/void", async (c) => {
     const b = await body(c, z.object({ reason: z.string().min(1).max(500) }));
