@@ -184,8 +184,8 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   });
 
   admin.post("/engagements", async (c) => {
-    const b = await body(c, z.object({ orgId: z.string(), practice: z.string(), title: z.string().min(1), confidential: z.boolean().optional(),
-      milestones: z.array(z.object({ title: z.string().min(1), amountCents: z.number().int(), dueDays: z.number().int().min(0).max(120).optional() })).min(1) }));
+    const b = await body(c, z.object({ orgId: z.string(), practice: z.string(), title: z.string().min(1).max(200), confidential: z.boolean().optional(),
+      milestones: z.array(z.object({ title: z.string().min(1).max(200), amountCents: z.number().int(), dueDays: z.number().int().min(0).max(120).optional() })).min(1).max(100) }));
     return c.json(await contracts.createEngagement(ctx, b), 201);
   });
   admin.post("/milestones/:id/invoice", async (c) => c.json(await contracts.invoiceMilestone(ctx, c.req.param("id"))));
@@ -334,7 +334,8 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
 
   v1.post("/orders", async (c) => {
     const b = await body(c, z.object({ items: z.array(z.object({ sku: z.string(), quantity: z.number().int().min(1).max(1000) })).min(1),
-      shipping: z.record(z.string(), z.unknown()).optional(), returnUrl: returnUrlField }));
+      shipping: z.record(z.string().max(100), z.unknown()).refine((v) => JSON.stringify(v).length <= 4000, "shipping is too large").optional(),
+      returnUrl: returnUrlField }));
     return c.json(await commerce.createOrder(ctx, c.get("org"), b), 201);
   });
   v1.get("/orders", async (c) => c.json(await commerce.listOrders(db, c.get("org").id)));
@@ -348,20 +349,20 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
 
   v1.post("/marketplace/assets", async (c) => {
     const b = await body(c, z.object({ product, title: z.string().min(1).max(200), description: z.string().max(5000).optional(),
-      permittedUses: z.array(z.string().min(1)).min(1), priceCents: z.number().int(), contentHash: z.string().min(16),
+      permittedUses: z.array(z.string().min(1).max(100)).min(1).max(50), priceCents: z.number().int(), contentHash: z.string().min(16).max(200),
       expiresAt: z.iso.datetime().optional() }));
     return c.json(await market.listAsset(db, c.get("org"), b), 201);
   });
   v1.get("/marketplace/:product/assets", async (c) => c.json(await market.browseAssets(db, c.req.param("product"))));
   v1.delete("/marketplace/assets/:id", async (c) => c.json(await market.withdrawAsset(db, c.get("org"), c.req.param("id"))));
   v1.post("/marketplace/assets/:id/licence", async (c) => {
-    const b = await body(c, z.object({ use: z.string(), returnUrl: returnUrlField }));
+    const b = await body(c, z.object({ use: z.string().min(1).max(100), returnUrl: returnUrlField }));
     return c.json(await market.buyLicence(ctx, c.get("org"), c.req.param("id"), b.use, b.returnUrl));
   });
 
   v1.post("/missions", async (c) => {
-    const b = await body(c, z.object({ product, title: z.string().min(1), brief: z.string().min(1), permittedUse: z.string(),
-      rewardCents: z.number().int(), slots: z.number().int(), returnUrl: returnUrlField }));
+    const b = await body(c, z.object({ product, title: z.string().min(1).max(200), brief: z.string().min(1).max(5000), permittedUse: z.string().min(1).max(100),
+      rewardCents: z.number().int(), slots: z.number().int().max(10000), returnUrl: returnUrlField }));
     return c.json(await market.createMission(ctx, c.get("org"), b), 201);
   });
   v1.get("/marketplace/:product/missions", async (c) => c.json(await market.openMissions(db, c.req.param("product"))));

@@ -223,6 +223,8 @@ export const CREDIT_PACKS = [
 ];
 
 export const PAYOUT_MINIMUM_CENTS = 1000;
+/** Stripe's largest single USD charge ($999,999.99). Anything bigger is invoiced by contract. */
+export const MAX_CHECKOUT_CENTS = 99_999_999;
 
 export const getPlan = (id: string) => PLANS.find((p) => p.id === id);
 export const getMeter = (id: string) => METERS.find((m) => m.id === id);

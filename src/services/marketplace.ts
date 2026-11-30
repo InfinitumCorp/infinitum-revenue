@@ -10,7 +10,7 @@
  */
 import { newId, type Db } from "../db.js";
 import { type Ctx, fail, audit } from "../context.js";
-import { getMarketplace, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
+import { getMarketplace, MAX_CHECKOUT_CENTS, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
 import { checkReturnUrl, checkoutUrls, ensureCustomerId, type Org } from "./billing.js";
 import { paymentFor } from "./refunds.js";
 import { AmbiguousPaymentError } from "../payments.js";
@@ -50,7 +50,8 @@ export async function listAsset(db: Db, org: Org, a: {
 }) {
   if (!getMarketplace(a.product)) fail(400, "no_marketplace", `${a.product} has no data marketplace`);
   if (!a.permittedUses?.length) fail(400, "no_uses", "At least one permitted use is required");
-  if (!Number.isInteger(a.priceCents) || a.priceCents < 100) fail(400, "bad_price", "priceCents must be an integer ≥ 100");
+  if (!Number.isInteger(a.priceCents) || a.priceCents < 100 || a.priceCents > MAX_CHECKOUT_CENTS)
+    fail(400, "bad_price", `priceCents must be an integer from 100 to ${MAX_CHECKOUT_CENTS}`);
   const [consent] = await db.query(
     "select id from consents where org_id=$1 and product=$2 and purpose=$3 and withdrawn_at is null", [org.id, a.product, PURPOSE]);
   if (!consent) fail(403, "consent_required", "Grant data-licensing consent for this product before listing");
@@ -140,6 +141,7 @@ export async function createMission(ctx: Ctx, buyer: Org, a: {
     fail(400, "bad_budget", "rewardCents ≥ 100 and slots ≥ 1 are required");
   const budget = a.rewardCents * a.slots;
   const fee = Math.ceil((budget * terms!.missionFeeBps) / 10000);
+  if (budget + fee > MAX_CHECKOUT_CENTS) fail(400, "bad_budget", "The mission budget plus fee is larger than a card payment allows");
   const id = newId("msn");
   const session = await ctx.pay.paymentCheckout({
     customerId: await ensureCustomerId(ctx, buyer), orgId: buyer.id, purpose: "mission", ref: id,

@@ -1,7 +1,7 @@
 /** Hardware orders (pay in full or deposit + balance invoice) and leasing. */
 import { newId, type Db } from "../db.js";
 import { type Ctx, fail, audit } from "../context.js";
-import { getSku } from "../catalog.js";
+import { getSku, MAX_CHECKOUT_CENTS } from "../catalog.js";
 import { checkoutUrls, ensureCustomerId, type Org } from "./billing.js";
 
 export async function createOrder(ctx: Ctx, org: Org, a: { items: { sku: string; quantity: number }[]; shipping?: unknown; returnUrl?: string }) {
@@ -18,6 +18,8 @@ export async function createOrder(ctx: Ctx, org: Org, a: { items: { sku: string;
     dueNow += Math.round(s.priceCents * quantity * s.depositRatio);
     return { sku: s.id, name: s.name, quantity, unitCents: s.priceCents, depositRatio: s.depositRatio };
   });
+  if (dueNow > MAX_CHECKOUT_CENTS)
+    fail(400, "order_too_large", "This order is larger than a card payment allows; contact sales for an invoiced order");
   const id = newId("ord");
   const isDeposit = dueNow < total;
   const session = await ctx.pay.paymentCheckout({
