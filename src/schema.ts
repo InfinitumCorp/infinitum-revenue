@@ -278,3 +278,16 @@ create table if not exists cid_links (
   created_at timestamptz not null default now()
 );
 `;
+
+/**
+ * Self-service API keys (30 Nov 2026): orgs name, list, create and revoke their own keys.
+ * `prefix` is the first characters of the key, shown in listings so people can tell keys apart;
+ * the key itself is only ever returned once, at creation. Keys made before this have no prefix.
+ */
+export const API_KEYS_SCHEMA_SQL = String.raw`
+alter table api_keys add column if not exists name text;
+alter table api_keys add column if not exists prefix text;
+create index if not exists api_keys_org_idx on api_keys(org_id);
+create index if not exists credit_ledger_org_idx on credit_ledger(org_id, created_at);
+create index if not exists audit_log_org_idx on audit_log(org_id, created_at);
+`;

@@ -1,5 +1,5 @@
 /** Orgs, API keys, subscriptions, entitlements, metered usage and prepaid credits. */
-import { createHash, randomBytes } from "node:crypto";
+import { hashKey, mintKey } from "./account.js";
 import { newId, type Db } from "../db.js";
 import { type Ctx, fail, audit } from "../context.js";
 import { noteReturnHost } from "../geo/hook.js";
@@ -10,8 +10,6 @@ export interface Org {
   approved_products: string[]; verified_defense: boolean;
 }
 
-const hashKey = (k: string) => createHash("sha256").update(k).digest("hex");
-
 export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kind: OrgKind; referralCode?: string }) {
   return ctx.db.tx(async (db) => {
     const id = newId("org");
@@ -21,8 +19,9 @@ export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kin
       const [code] = await db.query("select code, owner_org_id from referral_codes where code=$1", [a.referralCode.trim().toUpperCase()]);
       if (code) await db.query("insert into referral_attributions (org_id, code) values ($1,$2)", [id, code.code]);
     }
-    const apiKey = `ik_${randomBytes(24).toString("base64url")}`;
-    await db.query("insert into api_keys (id, org_id, key_hash, role) values ($1,$2,$3,'admin')", [newId("key"), id, hashKey(apiKey)]);
+    const { apiKey, prefix } = mintKey();
+    await db.query("insert into api_keys (id, org_id, key_hash, role, name, prefix) values ($1,$2,$3,'admin','Default',$4)",
+      [newId("key"), id, hashKey(apiKey), prefix]);
     await audit(db, id, "system", "org.created", { kind: a.kind });
     return { orgId: id, apiKey };
   });

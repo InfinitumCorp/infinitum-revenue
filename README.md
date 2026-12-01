@@ -94,7 +94,9 @@ Country and site-category annotation for cyber review uses the v2fly `geoip.dat`
 
 ## API
 
-Auth: `Authorization: Bearer <org API key>` (from signup), **or the signed-in user's Cumulus ID access token** (verified against `id.cumuluscloud.app` JWKS; each Cumulus ID gets its own billing org on first use), or the admin key for `/v1/admin/*`.
+Auth: `Authorization: Bearer <org API key>` (from signup, or made with `/v1/api-keys`), **or the signed-in user's Cumulus ID access token** (verified against `id.cumuluscloud.app` JWKS; each Cumulus ID gets its own billing org on first use), or the admin key for `/v1/admin/*`.
+
+Keys have a role. **Admin** keys (the signup key is one) and signed-in Cumulus ID users can manage the account: keys, org details, payout account, payouts and referral codes. **Member** keys can do everything else (usage, entitlements, checkout, marketplace, history) and get 403 `admin_key_required` on account changes. Give product backends member keys.
 
 Product apps take payments by sending the user's Cumulus ID token to `POST /v1/subscriptions/checkout` with a `planId` and a `returnUrl` on their own domain (listed in `RETURN_HOSTS`), then redirecting to the returned Stripe Checkout `url`. `GET /v1/me/entitlements` tells the app which tier the user holds, and `POST /v1/billing/portal` opens Stripe's portal for upgrades and cancellation. No Stripe key ever goes to a product app.
 
@@ -107,6 +109,8 @@ Every call that opens Stripe (`/subscriptions/checkout`, `/credits/checkout`, `/
 | `GET /v1/drop` | Genesis Drop (public): dates, tiers with spots taken, tokens, total registered |
 | `POST /v1/drop/registrations` | Public. Register a Solana address (`wallet`, `picks`) → early-viewer number and tier; re-registering keeps the number. 5 new wallets per IP per day; closes at the snapshot |
 | `GET /v1/drop/wallets/:wallet` | Public. A registered wallet's number, tier and picks |
+| `GET /v1/api-keys`, `POST /v1/api-keys`, `DELETE /v1/api-keys/:id` | List, create (`name`, `role`: `member` default or `admin`) and revoke the org's keys. The key is returned once; listings show its prefix. Up to 25 active keys; the last admin key can't be revoked unless the org signs in with Cumulus ID |
+| `GET /v1/credits`, `GET /v1/usage`, `GET /v1/payouts`, `GET /v1/earnings/ledger` | History, newest first. `limit` (≤200) and `cursor` (the previous page's `nextCursor`). `/usage` also takes `meter`, `from`, `to` and returns per-meter `totals` by how usage was paid |
 | `POST /v1/me/org` | Rename the org or switch it between `individual` and `business` (needed for business-only plans) |
 | `GET /v1/me/entitlements` | Plan, features, allowance used per product, credit balance |
 | `POST /v1/subscriptions/checkout` | Checkout URL for a plan (`planId`, `quantity` for seats) |
@@ -125,7 +129,7 @@ Every call that opens Stripe (`/subscriptions/checkout`, `/credits/checkout`, `/
 | `GET /v1/engagements` | Client view of engagements and milestones |
 | `POST /v1/licences/verify`, `GET /v1/licences/public-key` | Verify a signed licence (devices can verify offline with the public key) |
 | `POST /v1/webhooks/payments` | Stripe webhook (signature-verified, processed once) |
-| **Admin** | `GET orgs/:id` (support view: plans, credits, earnings, subscriptions, payouts), `GET payouts?status=`, `payouts/:id/settle` / `payouts/:id/fail` (token payouts), `orgs/:id/approve`, `orgs/:id/verify-defense`, `orgs/:id/usage`, `engagements`, `milestones/:id/invoice`, `orders/:id/invoice-balance`, `orders/:id/fulfil`, `licences` (issue/revoke), `usage/flush`, `reports/revenue` |
+| **Admin** | `GET orgs/:id` (support view: plans, credits, earnings, subscriptions, payouts), `GET payouts?status=`, `payouts/:id/settle` / `payouts/:id/fail` (token payouts), `orgs/:id/approve`, `orgs/:id/verify-defense`, `orgs/:id/usage`, `orgs/:id/credits` (promo grant or adjustment, once per `ref`, never below zero), `orgs/:id/audit` (paged audit trail), `engagements`, `milestones/:id/invoice`, `orders/:id/invoice-balance`, `orders/:id/fulfil`, `licences` (issue/revoke), `usage/flush`, `reports/revenue` |
 
 Product backends (SCALVS.ai, Cumulus, etc.) report usage with `POST /v1/admin/orgs/:orgId/usage` using the admin key, and gate
 features with `GET /v1/me/entitlements` (or a 402 from `/usage`).

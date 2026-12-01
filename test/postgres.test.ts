@@ -109,6 +109,27 @@ describe.skipIf(!url).each([{ perRequest: false }, { perRequest: true }])("on re
     expect((await db.query("select count(*)::int as n from cid_links where subject=$1", [sub]))[0].n).toBe(1);
   });
 
+  it("manages API keys, pages history by cursor and serialises key changes", async () => {
+    const o = (await call("POST", "/v1/signup", undefined, { name: "Keys Co" })).body;
+    for (let i = 0; i < 5; i++) await call("POST", `/v1/admin/orgs/${o.orgId}/credits`, ADMIN, { amountCents: 10 + i, reason: "promo", ref: `pg-${perRequest}-${i}` });
+    // Microsecond timestamps shared by several rows: no row may be lost between pages.
+    await db.query("update credit_ledger set created_at = '2026-11-01T00:00:00.654321Z' where org_id=$1 and delta_cents in (11,12,13)", [o.orgId]);
+    const seen: number[] = [];
+    let cursor: string | null = null;
+    do {
+      const r: any = (await call("GET", `/v1/credits?limit=2${cursor ? `&cursor=${cursor}` : ""}`, o.apiKey)).body;
+      seen.push(...r.data.map((x: any) => x.delta_cents));
+      cursor = r.nextCursor;
+    } while (cursor);
+    expect(seen.sort()).toEqual([10, 11, 12, 13, 14]);
+
+    // Two admin keys revoked at once: one must survive.
+    const second = (await call("POST", "/v1/api-keys", o.apiKey, { role: "admin" })).body;
+    const keys = (await call("GET", "/v1/api-keys", o.apiKey)).body;
+    const r = await Promise.all(keys.map((k: any) => call("DELETE", `/v1/api-keys/${k.id}`, k.id === second.id ? o.apiKey : second.apiKey)));
+    expect(r.map((x) => x.status).sort()).toEqual([200, 409]);
+  });
+
   it("registers Genesis Drop wallets", async () => {
     const wallet = perRequest ? "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" : "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T";
     const r = await call("POST", "/v1/drop/registrations", undefined, { wallet, picks: ["FIRM", "VEIL"] });

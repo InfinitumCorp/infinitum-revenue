@@ -10,6 +10,7 @@ import * as billing from "./services/billing.js";
 import * as commerce from "./services/commerce.js";
 import * as market from "./services/marketplace.js";
 import * as contracts from "./services/contracts.js";
+import * as account from "./services/account.js";
 import { handlePaymentEvent } from "./services/webhooks.js";
 import { revenueReport } from "./services/reports.js";
 import { conjureRoutesFromEnv, type ConjureRouteHandler } from "./conjure/conjure.mjs";
@@ -17,7 +18,7 @@ import * as drop from "./services/drop.js";
 import { geoMiddleware } from "./geo/hook.js";
 import { looksLikeJwt } from "./cid.js";
 
-type Env = { Variables: { org: billing.Org } };
+type Env = { Variables: { org: billing.Org; auth: account.Auth } };
 
 const kind = z.enum(["individual", "business", "government", "military"]);
 const product = z.enum(PRODUCTS);
@@ -57,17 +58,20 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
 
   const requireOrg = async (c: Context<Env>, next: Next) => {
     const token = bearer(c);
-    let org = await billing.orgForApiKey(db, token);
+    const byKey = await account.keyAuth(db, token);
+    let org = byKey?.org ?? null;
+    let auth: account.Auth | null = byKey ? { via: "key", keyId: byKey.keyId, role: byKey.role } : null;
     // The billing hub, acting for one Cumulus ID (server to server, partner key).
     const sub = org ? null : partnerCid(c, token);
-    if (sub) org = await billing.orgForCid(ctx, { sub });
+    if (sub) { org = await billing.orgForCid(ctx, { sub }); auth = { via: "partner" }; }
     // Product apps may send the signed-in user's Cumulus ID access token instead of an org API key.
     if (!org && ctx.cid && looksLikeJwt(token)) {
       const claims = await ctx.cid(token).catch((e) => { console.error(e); return null; });
-      if (claims) org = await billing.orgForCid(ctx, claims);
+      if (claims) { org = await billing.orgForCid(ctx, claims); auth = { via: "cid" }; }
     }
-    if (!org) fail(401, "unauthorized", "Valid API key or Cumulus ID token required");
+    if (!org || !auth) fail(401, "unauthorized", "Valid API key or Cumulus ID token required");
     c.set("org", org!);
+    c.set("auth", auth!);
     await next();
   };
 
@@ -84,7 +88,7 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
   // Only allow-listed https origins get CORS; admin and webhook routes never do.
   const productCors = cors({
     origin: (origin) => (billing.isAllowedOrigin(ctx, origin) ? origin : null),
-    allowHeaders: ["authorization", "content-type", "x-recaptcha-token"], allowMethods: ["GET", "POST", "OPTIONS"], maxAge: 600,
+    allowHeaders: ["authorization", "content-type", "x-recaptcha-token"], allowMethods: ["GET", "POST", "DELETE", "OPTIONS"], maxAge: 600,
   });
   app.use("/v1/*", async (c, next) => {
     const p = c.req.path;
@@ -220,6 +224,17 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json(await market.settleTokenPayout(db, c.req.param("id"), { sent: false, reason: b.reason }));
   });
 
+  admin.post("/orgs/:id/credits", async (c) => {
+    const b = await body(c, z.object({ amountCents: z.number().int().min(-10_000_000).max(10_000_000), reason: z.enum(account.CREDIT_GRANT_REASONS),
+      ref: z.string().min(1).max(200), note: z.string().max(500).optional() }));
+    const r = await account.grantCredits(db, c.req.param("id"), b);
+    return c.json(r, r.replay ? 200 : 201);
+  });
+  admin.get("/orgs/:id/audit", async (c) => {
+    const org = await billing.getOrg(db, c.req.param("id"));
+    return c.json(await account.auditTrail(db, org.id, account.pageArgs({ limit: c.req.query("limit"), cursor: c.req.query("cursor") })));
+  });
+
   admin.post("/usage/flush", async (c) => c.json(await billing.flushUnreportedUsage(ctx)));
   admin.get("/reports/revenue", async (c) => c.json(await revenueReport(db)));
 
@@ -228,6 +243,15 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   // ------------------------------------------------------------ customer (org API key)
   const v1 = new Hono<Env>();
   v1.use("*", requireOrg);
+
+  /** Account changes (keys, payouts, org details) need an admin key or the signed-in person; member keys only use the product. */
+  const requireManage = async (c: Context<Env>, next: Next) => {
+    if (!account.canManage(c.get("auth"))) fail(403, "admin_key_required", "This needs an admin API key");
+    await next();
+  };
+  for (const path of ["/api-keys", "/api-keys/*", "/me/org", "/payout-account", "/payouts", "/referral-codes"])
+    v1.on(["POST", "DELETE"], path, requireManage);
+  const actor = (c: Context<Env>) => { const a = c.get("auth"); return a.via === "key" ? `key:${a.keyId}` : a.via; };
 
   // @conjure: POST /v1/conjure { text, context?, source? }, then GET /v1/conjure/<ticket> to follow it.
   // Military organisations are excluded until a person approves Conjure for MIL editions.
@@ -318,6 +342,22 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json(await market.reviewSubmission(db, c.get("org"), c.req.param("id"), b.accept));
   });
   v1.post("/missions/:id/cancel", async (c) => c.json(await market.cancelMission(ctx, c.get("org"), c.req.param("id"))));
+
+  // ---- API keys
+  v1.get("/api-keys", requireManage, async (c) => c.json(await account.listKeys(db, c.get("org").id)));
+  v1.post("/api-keys", async (c) => {
+    const b = await body(c, z.object({ name: z.string().min(1).max(100).optional(), role: z.enum(account.KEY_ROLES).default("member") }));
+    return c.json(await account.createKey(db, c.get("org"), b, actor(c)), 201);
+  });
+  v1.delete("/api-keys/:id", async (c) => c.json(await account.revokeKey(db, c.get("org"), c.req.param("id"), actor(c))));
+
+  // ---- history (newest first; pass `nextCursor` back as `cursor` for the next page)
+  const pageOf = (c: Context) => account.pageArgs({ limit: c.req.query("limit"), cursor: c.req.query("cursor") });
+  v1.get("/credits", async (c) => c.json(await account.creditHistory(db, c.get("org").id, pageOf(c))));
+  v1.get("/usage", async (c) => c.json(await account.usageHistory(db, c.get("org").id,
+    { meter: c.req.query("meter"), from: c.req.query("from"), to: c.req.query("to"), ...pageOf(c) })));
+  v1.get("/payouts", async (c) => c.json(await account.payoutHistory(db, c.get("org").id)));
+  v1.get("/earnings/ledger", async (c) => c.json(await account.earningsHistory(db, c.get("org").id, pageOf(c))));
 
   v1.get("/earnings", async (c) => c.json(await market.earningsBalance(db, c.get("org").id)));
   v1.post("/payout-account", async (c) => {
