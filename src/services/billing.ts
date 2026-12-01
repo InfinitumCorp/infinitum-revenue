@@ -28,12 +28,6 @@ export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kin
   });
 }
 
-export async function orgForApiKey(db: Db, key: string): Promise<Org | null> {
-  const [row] = await db.query<Org>(
-    `select o.* from api_keys k join orgs o on o.id=k.org_id where k.key_hash=$1 and k.revoked_at is null`, [hashKey(key)]);
-  return row ?? null;
-}
-
 /**
  * The billing org for a Cumulus ID user, created on first use as an individual org.
  * The user can later switch it to a business org (`POST /v1/me/org`).
