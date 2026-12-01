@@ -1,4 +1,5 @@
 /** Orgs, API keys, subscriptions, entitlements, metered usage and prepaid credits. */
+import { createHash } from "node:crypto";
 import { hashKey, mintKey } from "./account.js";
 import { newId, type Db } from "../db.js";
 import { type Ctx, fail, audit } from "../context.js";
@@ -403,3 +404,40 @@ export async function applyCreditTopup(db: Db, orgId: string, packId: string, se
 
 export const publicPlans = () => PLANS.map(({ id, product, name, channel, priceCents, interval, perSeat, included, overage, features, bundle, trialDays, allowedKinds }) =>
   ({ id, product, name, channel, priceCents, interval, perSeat: !!perSeat, included: included ?? {}, overage: !!overage, features: features ?? [], bundle: bundle ?? [], trialDays, allowedKinds }));
+
+// ------------------------------------------------------------- overage Stripe can no longer meter
+
+const EXPIRED_OVERAGE = `billed_as='overage' and reported_at is null and occurred_at <= now() - make_interval(days => ${METER_EVENT_MAX_AGE_DAYS})`;
+
+/** Operator: overage that aged out of Stripe's meter window, per org and meter, still to be billed. */
+export const expiredOverage = (db: Db) =>
+  db.query(`select org_id, meter, count(*)::int as events, sum(cost_cents)::float8 as cost_cents,
+      min(occurred_at) as first_at, max(occurred_at) as last_at
+    from usage_events where ${EXPIRED_OVERAGE} group by org_id, meter order by org_id, meter`);
+
+/**
+ * Operator: bill one org's expired overage on a single Stripe invoice and mark those events
+ * reported. Safe to repeat: the invoice is keyed by the exact events it covers, and a per-org
+ * lock keeps two calls from billing the same events twice.
+ */
+export async function invoiceExpiredOverage(ctx: Ctx, orgId: string) {
+  const org = await getOrg(ctx.db, orgId);
+  // Resolve the customer before the transaction: the Worker has one connection per request.
+  const cus = await customerId(ctx, org);
+  return ctx.db.tx(async (db) => {
+    await db.query("select pg_advisory_xact_lock(hashtext($1))", [`expired-usage:${org.id}`]);
+    const events = await db.query(`select id, meter, cost_cents::float8 as cost_cents from usage_events
+      where org_id=$1 and ${EXPIRED_OVERAGE} order by occurred_at, id limit 1000`, [org.id]);
+    if (!events.length) return fail(409, "nothing_to_invoice", "No expired overage to invoice for this organisation");
+    const cents = Math.ceil(events.reduce((s, e) => s + Number(e.cost_cents), 0));
+    if (cents <= 0) return fail(409, "nothing_to_invoice", "Expired overage totals zero");
+    const ids = events.map((e) => e.id as string);
+    const key = createHash("sha256").update(ids.join(",")).digest("hex").slice(0, 32);
+    const meters = [...new Set(events.map((e) => e.meter as string))].join(", ");
+    const inv = await ctx.pay.sendInvoice({ customerId: cus, description: `Usage overage not billed at the time (${meters}, ${events.length} events)`,
+      amountCents: cents, dueDays: 30, metadata: { org_id: org.id, kind: "expired_usage" }, idempotencyKey: `expired_usage_${key}` });
+    await db.query("update usage_events set reported_at=now() where id = any($1)", [ids]);
+    await audit(db, org.id, "admin", "usage.expired_invoiced", { invoiceId: inv.id, events: ids.length, amountCents: cents });
+    return { invoiceId: inv.id, url: inv.url, events: ids.length, amountCents: cents };
+  });
+}

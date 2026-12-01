@@ -247,6 +247,8 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json(await account.auditTrail(db, org.id, account.pageArgs({ limit: c.req.query("limit"), cursor: c.req.query("cursor") })));
   });
 
+  admin.get("/usage/expired", async (c) => c.json(await billing.expiredOverage(db)));
+  admin.post("/orgs/:id/usage/expired/invoice", async (c) => c.json(await billing.invoiceExpiredOverage(ctx, c.req.param("id"))));
   admin.post("/usage/flush", async (c) => c.json(await billing.flushUnreportedUsage(ctx)));
   admin.get("/reports/revenue", async (c) => c.json(await revenueReport(db)));
 

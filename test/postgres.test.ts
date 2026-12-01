@@ -130,6 +130,14 @@ describe.skipIf(!url).each([{ perRequest: false }, { perRequest: true }])("on re
     expect(r.map((x) => x.status).sort()).toEqual([200, 409]);
   });
 
+  it("invoices expired overage once under concurrent calls", async () => {
+    const o = (await call("POST", "/v1/signup", undefined, { name: "Late Usage" })).body;
+    await db.query(`insert into usage_events (id, org_id, meter, quantity, billed_as, cost_cents, idempotency_key, occurred_at)
+      values ($2,$1,'scalvs_agent_task',100,'overage',200,'late', now() - interval '40 days')`, [o.orgId, `use_late_${perRequest}`]);
+    const r = await Promise.all(Array.from({ length: 4 }, () => call("POST", `/v1/admin/orgs/${o.orgId}/usage/expired/invoice`, ADMIN)));
+    expect(r.map((x) => x.status).sort()).toEqual([200, 409, 409, 409]);
+  });
+
   it("registers Genesis Drop wallets", async () => {
     const wallet = perRequest ? "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" : "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T";
     const r = await call("POST", "/v1/drop/registrations", undefined, { wallet, picks: ["FIRM", "VEIL"] });

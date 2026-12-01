@@ -164,3 +164,29 @@ describe("admin credit grants", () => {
     expect(audit.nextCursor).toBeTruthy();
   });
 });
+
+describe("expired overage", () => {
+  it("lists overage too old for Stripe and invoices it once", async () => {
+    const o = await signup();
+    const sub = { eventId: "evt_sub", kind: "subscription.updated", providerSubscriptionId: "sub_x", orgId: o.orgId, planId: "scalvs_pro", status: "active",
+      quantity: 1, periodStart: new Date(Date.now() - 86400_000).toISOString(), periodEnd: new Date(Date.now() + 29 * 86400_000).toISOString(), cancelAtPeriodEnd: false };
+    await call("POST", "/v1/webhooks/payments", undefined, sub, { "stripe-signature": "test" });
+    // Old overage that never reached Stripe, plus fresh overage the flush still handles.
+    await db.query(`insert into usage_events (id, org_id, meter, quantity, billed_as, cost_cents, idempotency_key, occurred_at) values
+      ('use_old1',$1,'scalvs_agent_task',100,'overage',200,'o1', now() - interval '40 days'),
+      ('use_old2',$1,'scalvs_agent_task',51,'overage',102.5,'o2', now() - interval '50 days'),
+      ('use_new',$1,'scalvs_agent_task',10,'overage',20,'n1', now() - interval '1 day')`, [o.orgId]);
+
+    const list = (await call("GET", "/v1/admin/usage/expired", ADMIN)).body;
+    expect(list).toEqual([expect.objectContaining({ org_id: o.orgId, meter: "scalvs_agent_task", events: 2, cost_cents: 302.5 })]);
+
+    const inv = await call("POST", `/v1/admin/orgs/${o.orgId}/usage/expired/invoice`, ADMIN);
+    expect(inv.status).toBe(200);
+    expect(inv.body).toMatchObject({ events: 2, amountCents: 303 });
+    expect((await call("GET", "/v1/admin/usage/expired", ADMIN)).body).toEqual([]);
+    expect((await call("POST", `/v1/admin/orgs/${o.orgId}/usage/expired/invoice`, ADMIN)).body.error.code).toBe("nothing_to_invoice");
+    const [fresh] = await db.query("select reported_at from usage_events where id='use_new'");
+    expect(fresh.reported_at).toBeNull();
+    expect((await call("POST", "/v1/admin/orgs/org_nope/usage/expired/invoice", ADMIN)).status).toBe(404);
+  });
+});
