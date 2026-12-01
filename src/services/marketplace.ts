@@ -149,7 +149,7 @@ export async function submitToMission(db: Db, contributor: Org, missionId: strin
 
 export async function reviewSubmission(db: Db, buyer: Org, submissionId: string, accept: boolean) {
   return db.tx(async (tx) => {
-    const [s] = await tx.query(`select s.*, m.buyer_org_id, m.reward_cents, m.slots, m.slots_filled, m.product, m.permitted_use
+    const [s] = await tx.query(`select s.*, m.buyer_org_id, m.reward_cents, m.slots, m.slots_filled, m.product, m.permitted_use, m.status as mission_status
       from mission_submissions s join missions m on m.id=s.mission_id where s.id=$1 for update of m`, [submissionId]);
     if (!s || s.buyer_org_id !== buyer.id) fail(404, "submission_not_found", "Submission not found");
     if (s.status !== "submitted") fail(409, "already_reviewed", "Submission already reviewed");
@@ -157,7 +157,12 @@ export async function reviewSubmission(db: Db, buyer: Org, submissionId: string,
       await tx.query("update mission_submissions set status='rejected' where id=$1", [submissionId]);
       return { status: "rejected" };
     }
+    // A cancelled mission's unfilled budget has been refunded; there is nothing left to pay a reward from.
+    if (s.mission_status !== "open") fail(409, "mission_not_open", `Mission is ${s.mission_status}; submissions can only be rejected`);
     if (s.slots_filled >= s.slots) fail(409, "mission_full", "All mission slots are filled");
+    // Consent may have been withdrawn (or the asset delisted) since it was submitted.
+    const [live] = await tx.query(`select 1 from data_assets a where a.id=$1 and ${LIVE_ASSET}`, [s.asset_id]);
+    if (!live) fail(409, "asset_unavailable", "The contributor has withdrawn this asset; it can only be rejected");
     await tx.query("update mission_submissions set status='accepted' where id=$1", [submissionId]);
     await tx.query(`update missions set slots_filled=slots_filled+1,
       status = case when slots_filled+1 >= slots then 'closed' else status end where id=$1`, [s.mission_id]);
@@ -199,6 +204,48 @@ export async function cancelMission(ctx: Ctx, buyer: Org, missionId: string) {
   await audit(ctx.db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue, refundId, ...(refundError ? { refundError } : {}) });
   // refundId is null when the original payment cannot be matched or the refund call failed; it then has to be issued manually.
   return { missionId, refundDueCents: refundDue, refundId, refundIssued: refundId !== null || refundDue === 0 };
+}
+
+// ------------------------------------------------------------- self views
+
+export const MISSION_STATUSES = ["pending_funding", "open", "closed", "cancelled"] as const;
+
+/** A buyer's missions, newest first, each with its submissions (contributors stay anonymous). */
+export async function buyerMissions(db: Db, buyerId: string, status?: string) {
+  const missions = await db.query(`select id, product, title, brief, permitted_use, reward_cents, slots, slots_filled, fee_cents, status, created_at
+    from missions where buyer_org_id=$1 and ($2::text is null or status=$2) order by created_at desc limit 100`, [buyerId, status ?? null]);
+  if (!missions.length) return [];
+  const subs = await db.query(`select s.id, s.mission_id, s.asset_id, s.status, s.created_at, a.title as asset_title, a.content_hash
+    from mission_submissions s join data_assets a on a.id=s.asset_id where s.mission_id = any($1) order by s.created_at`, [missions.map((m) => m.id)]);
+  return missions.map((m) => ({ ...m, submissions: subs.filter((x) => x.mission_id === m.id).map(({ mission_id, ...x }) => x) }));
+}
+
+/** A contributor's own submissions and how they were reviewed. */
+export const contributorSubmissions = (db: Db, orgId: string) =>
+  db.query(`select s.id, s.mission_id, s.asset_id, s.status, s.created_at, m.title as mission_title, m.product, m.reward_cents, m.status as mission_status
+    from mission_submissions s join missions m on m.id=s.mission_id where s.contributor_org_id=$1 order by s.created_at desc limit 200`, [orgId]);
+
+/** A contributor's own listings, live or not, with how many licences each has sold. */
+export const contributorAssets = (db: Db, orgId: string) =>
+  db.query(`select a.id, a.product, a.title, a.description, a.permitted_uses, a.price_cents, a.content_hash, a.status, a.expires_at, a.created_at,
+      (select count(*)::int from asset_licences l where l.asset_id=a.id and l.status='active') as licences_sold
+    from data_assets a where a.contributor_org_id=$1 order by a.created_at desc limit 200`, [orgId]);
+
+/** Data licences an org holds (bought, or granted by an accepted mission submission). */
+export const buyerLicences = (db: Db, orgId: string) =>
+  db.query(`select l.id, l.asset_id, l.permitted_use, l.gross_cents, l.status, l.created_at, a.title as asset_title, a.product, a.content_hash
+    from asset_licences l join data_assets a on a.id=l.asset_id where l.buyer_org_id=$1 and l.status <> 'pending_payment'
+    order by l.created_at desc limit 200`, [orgId]);
+
+/** A contributor withdrawing one listing. Licences already sold stay valid. */
+export async function withdrawAsset(db: Db, org: Org, assetId: string) {
+  const [a] = await db.query("select id, status from data_assets where id=$1 and contributor_org_id=$2", [assetId, org.id]);
+  if (!a) return fail(404, "asset_not_found", "Asset not found");
+  if (a.status !== "withdrawn") {
+    await db.query("update data_assets set status='withdrawn' where id=$1", [assetId]);
+    await audit(db, org.id, org.id, "asset.withdrawn", { assetId });
+  }
+  return { id: assetId, status: "withdrawn" };
 }
 
 // ------------------------------------------------------------- earnings & payouts

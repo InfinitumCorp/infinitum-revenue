@@ -335,6 +335,14 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
       expiresAt: z.iso.datetime().optional() }));
     return c.json(await market.listAsset(db, c.get("org"), b), 201);
   });
+  v1.get("/marketplace/assets", async (c) => c.json(await market.contributorAssets(db, c.get("org").id)));
+  v1.delete("/marketplace/assets/:id", async (c) => c.json(await market.withdrawAsset(db, c.get("org"), c.req.param("id"))));
+  v1.get("/marketplace/licences", async (c) => c.json(await market.buyerLicences(db, c.get("org").id)));
+  v1.get("/missions", async (c) => {
+    const status = z.enum(market.MISSION_STATUSES).optional().parse(c.req.query("status") || undefined);
+    return c.json(await market.buyerMissions(db, c.get("org").id, status));
+  });
+  v1.get("/submissions", async (c) => c.json(await market.contributorSubmissions(db, c.get("org").id)));
   v1.get("/marketplace/:product/assets", async (c) => c.json(await market.browseAssets(db, c.req.param("product"))));
   v1.post("/marketplace/assets/:id/licence", async (c) => {
     const b = await body(c, z.object({ use: z.string(), returnUrl: returnUrlField }));
