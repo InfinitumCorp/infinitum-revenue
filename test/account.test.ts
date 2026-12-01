@@ -158,6 +158,7 @@ describe("admin credit grants", () => {
     expect((await call("POST", url, ADMIN, { amountCents: -200, reason: "adjustment", ref: "fix1", note: "double grant" })).body.balanceCents).toBe(300);
     expect((await call("POST", `/v1/admin/orgs/org_missing/credits`, ADMIN, { amountCents: 1, reason: "promo", ref: "m" })).status).toBe(404);
     expect((await call("GET", "/v1/me/entitlements", o.apiKey)).body.credits_cents).toBe(300);
+    expect((await call("GET", "/v1/admin/reports/revenue", ADMIN)).body.liabilities).toMatchObject({ unspentPrepaidCredits: 300, grantedCreditsNet: 300 });
 
     const audit = (await call("GET", `/v1/admin/orgs/${o.orgId}/audit?limit=1`, ADMIN)).body;
     expect(audit.data[0]).toMatchObject({ actor: "admin", action: "credits.adjustment", detail: { amountCents: -200, note: "double grant" } });
@@ -179,6 +180,7 @@ describe("expired overage", () => {
 
     const list = (await call("GET", "/v1/admin/usage/expired", ADMIN)).body;
     expect(list).toEqual([expect.objectContaining({ org_id: o.orgId, meter: "scalvs_agent_task", events: 2, cost_cents: 302.5 })]);
+    expect((await call("GET", "/v1/admin/reports/revenue", ADMIN)).body.unbilledExpiredOverage).toEqual({ events: 2, cents: 302.5 });
 
     const inv = await call("POST", `/v1/admin/orgs/${o.orgId}/usage/expired/invoice`, ADMIN);
     expect(inv.status).toBe(200);

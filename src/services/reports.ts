@@ -1,6 +1,7 @@
 /** Operator revenue report across every stream. */
 import type { Db } from "../db.js";
 import { getPlan } from "../catalog.js";
+import { METER_EVENT_MAX_AGE_DAYS } from "./billing.js";
 
 export async function revenueReport(db: Db) {
   const subs = await db.query("select plan_id, product, quantity from subscriptions where status in ('active','trialing','past_due')");
@@ -24,15 +25,22 @@ export async function revenueReport(db: Db) {
   const [services] = await db.query(`select coalesce(sum(amount_cents) filter (where status='paid'),0)::bigint as paid,
       coalesce(sum(amount_cents) filter (where status='invoiced'),0)::bigint as outstanding from milestones`);
   const [liab] = await db.query("select coalesce(sum(delta_cents),0)::bigint as owed from earnings_ledger");
-  const [prepaid] = await db.query("select coalesce(sum(delta_cents),0)::bigint as unspent from credit_ledger");
+  const [prepaid] = await db.query(`select coalesce(sum(delta_cents),0)::bigint as unspent,
+      coalesce(sum(delta_cents) filter (where reason in ('promo','adjustment')),0)::bigint as granted from credit_ledger`);
+  const [expired] = await db.query(`select count(*)::int as n, coalesce(sum(cost_cents),0)::float8 as cents from usage_events
+    where billed_as='overage' and reported_at is null and occurred_at <= now() - make_interval(days => ${METER_EVENT_MAX_AGE_DAYS})`);
   const mrr = Object.values(mrrByProduct).reduce((a, b) => a + b, 0);
   return {
     currency: "usd", unit: "cents",
     recurring: { mrr: Math.round(mrr), arr: Math.round(mrr * 12), byProduct: mrrByProduct },
     usageThisMonth: { overage: usage.overage, prepaidCreditsConsumed: usage.credits },
+    // Overage Stripe can no longer meter; bill it with POST /v1/admin/orgs/:id/usage/expired/invoice.
+    unbilledExpiredOverage: { events: Number(expired.n), cents: Number(expired.cents) },
     marketplace: { gmv: Number(market.gmv), licenceTake: Number(market.licence_take), missionFees: Number(missions.fees) },
     hardware: { booked: Number(hardware.booked), collected: Number(hardware.collected) },
     services: { paid: Number(services.paid), outstanding: Number(services.outstanding) },
-    liabilities: { contributorEarningsOwed: Number(liab.owed), unspentPrepaidCredits: Number(prepaid.unspent) },
+    liabilities: { contributorEarningsOwed: Number(liab.owed), unspentPrepaidCredits: Number(prepaid.unspent),
+      // Net promo grants and operator adjustments included above: credits given, not paid for.
+      grantedCreditsNet: Number(prepaid.granted) },
   };
 }
