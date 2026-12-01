@@ -187,6 +187,18 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
       milestones: z.array(z.object({ title: z.string().min(1), amountCents: z.number().int(), dueDays: z.number().int().min(0).max(120).optional() })).min(1) }));
     return c.json(await contracts.createEngagement(ctx, b), 201);
   });
+  admin.post("/engagements/:id/milestones", async (c) => {
+    const b = await body(c, z.object({ title: z.string().min(1), amountCents: z.number().int(), dueDays: z.number().int().min(0).max(120).optional() }));
+    return c.json(await contracts.addMilestone(db, c.req.param("id"), b), 201);
+  });
+  admin.post("/engagements/:id/cancel", async (c) => {
+    const b = await body(c, z.object({ reason: z.string().min(1).max(500) }));
+    return c.json(await contracts.cancelEngagement(ctx, c.req.param("id"), b.reason));
+  });
+  admin.post("/milestones/:id/void", async (c) => {
+    const b = await body(c, z.object({ reason: z.string().min(1).max(500) }));
+    return c.json(await contracts.voidMilestone(ctx, c.req.param("id"), b.reason));
+  });
   admin.post("/milestones/:id/invoice", async (c) => c.json(await contracts.invoiceMilestone(ctx, c.req.param("id"))));
   admin.post("/orders/:id/invoice-balance", async (c) => c.json(await commerce.invoiceOrderBalance(ctx, c.req.param("id"))));
   admin.post("/orders/:id/fulfil", async (c) => c.json(await commerce.markOrderFulfilled(ctx, c.req.param("id"))));

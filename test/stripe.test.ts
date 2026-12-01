@@ -234,6 +234,21 @@ describe("StripePayments outbound calls", () => {
     expect(reqs.map((r) => r.path)).toEqual(["/v1/invoices", "/v1/invoices/in_1", "/v1/invoices/in_1/send"]);
   });
 
+  it("voids an open invoice, deletes a draft, and reports one already paid", async () => {
+    const status: Record<string, string> = { in_open: "open", in_draft: "draft", in_paid: "paid", in_void: "void" };
+    const { pay, reqs } = fakeStripe({
+      "GET /v1/invoices/[a-z_]+": (r) => ({ id: r.path.split("/")[3], object: "invoice", status: status[r.path.split("/")[3]] }),
+      "POST /v1/invoices/in_open/void": () => ({ id: "in_open", object: "invoice", status: "void" }),
+      "DELETE /v1/invoices/in_draft": () => ({ id: "in_draft", object: "invoice", deleted: true }),
+    });
+    expect(await pay.voidInvoice("in_open")).toBe("void");
+    expect(await pay.voidInvoice("in_draft")).toBe("void");
+    expect(await pay.voidInvoice("in_paid")).toBe("paid");
+    expect(await pay.voidInvoice("in_void")).toBe("void");
+    expect(reqs.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.path} ${r.headers["idempotency-key"] ?? ""}`.trim()))
+      .toEqual(["POST /v1/invoices/in_open/void void_in_open", "DELETE /v1/invoices/in_draft"]);
+  });
+
   it("onboards a new Express account, or reuses an existing one", async () => {
     const { pay, reqs } = fakeStripe({
       "POST /v1/accounts": () => ({ id: "acct_new" }),

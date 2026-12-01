@@ -41,6 +41,11 @@ export interface PaymentProvider {
   /** Safe to call again with the same idempotencyKey (within 24 hours): it finishes the same invoice. */
   sendInvoice(a: { customerId: string; description: string; amountCents: number; dueDays: number;
     metadata: Record<string, string>; idempotencyKey: string }): Promise<{ id: string; url: string }>;
+  /**
+   * Stop an invoice from being paid. Returns "void" when it can no longer be paid (voided, or a
+   * draft deleted), or "paid" when the customer already paid it, so the caller must not void.
+   */
+  voidInvoice(invoiceId: string): Promise<"void" | "paid">;
   reportUsage(a: { customerId: string; meter: string; quantity: number; identifier: string; timestamp: Date }): Promise<void>;
   billingPortal(customerId: string, returnUrl: string): Promise<string>;
   connectOnboarding(a: { existingAccountId?: string | null; email?: string | null; returnUrl: string }): Promise<{ accountId: string; url: string }>;
@@ -145,6 +150,16 @@ export class StripePayments implements PaymentProvider {
     }
     if (inv.status === "open") await this.stripe.invoices.sendInvoice(inv.id!, {}, { idempotencyKey: `${a.idempotencyKey}:send` });
     return { id: inv.id!, url: inv.hosted_invoice_url ?? "" };
+  }
+
+  async voidInvoice(invoiceId: string): Promise<"void" | "paid"> {
+    const inv = await this.stripe.invoices.retrieve(invoiceId);
+    if (inv.status === "paid") return "paid";
+    if (inv.status === "void") return "void";
+    if (inv.status === "draft") { await this.stripe.invoices.del(invoiceId); return "void"; }
+    // open or uncollectible
+    const out = await this.stripe.invoices.voidInvoice(invoiceId, {}, { idempotencyKey: `void_${invoiceId}` });
+    return out.status === "paid" ? "paid" : "void";
   }
 
   async reportUsage(a: Parameters<PaymentProvider["reportUsage"]>[0]) {
@@ -310,6 +325,9 @@ export class FakePayments implements PaymentProvider {
   async subscriptionCheckout(a: any) { const id = this.id("cs"); return this.rec("subscriptionCheckout", a, { id, url: `https://pay.test/${id}` }); }
   async paymentCheckout(a: any) { const id = this.id("cs"); return this.rec("paymentCheckout", a, { id, url: `https://pay.test/${id}` }); }
   async sendInvoice(a: any) { const id = this.id("in"); return this.rec("sendInvoice", a, { id, url: `https://pay.test/${id}` }); }
+  /** Invoice ids a test marks as already paid, so voiding them reports "paid". */
+  paidInvoices = new Set<string>();
+  async voidInvoice(id: string) { return this.rec("voidInvoice", { id }, this.paidInvoices.has(id) ? "paid" as const : "void" as const); }
   async reportUsage(a: any) { this.rec("reportUsage", a, undefined); }
   async billingPortal(c: string, returnUrl: string) { return this.rec("billingPortal", { customerId: c, returnUrl }, `https://pay.test/portal/${c}`); }
   async connectOnboarding(a: any) { const accountId = a.existingAccountId ?? this.id("acct"); return this.rec("connectOnboarding", a, { accountId, url: `https://pay.test/connect/${accountId}` }); }

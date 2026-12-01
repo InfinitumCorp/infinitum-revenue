@@ -66,12 +66,79 @@ export async function invoiceMilestone(ctx: Ctx, milestoneId: string) {
   const description = m.confidential ? `Advisory services — ref ${m.engagement_id}` : `${m.engagement_title}: ${m.title}`;
   const inv = await ctx.pay.sendInvoice({ customerId: await ensureCustomerId(ctx, org), description,
     amountCents: Number(m.amount_cents), dueDays: m.due_days, metadata: { milestone_id: m.id, org_id: org.id }, idempotencyKey: `milestone_${m.id}` });
-  await ctx.db.query("update milestones set status='invoiced', provider_invoice_id=$2, invoice_url=$3 where id=$1", [m.id, inv.id, inv.url]);
+  const [set] = await ctx.db.query("update milestones set status='invoiced', provider_invoice_id=$2, invoice_url=$3 where id=$1 and status='pending' returning id",
+    [m.id, inv.id, inv.url]);
+  // Voided while the invoice was being sent: don't leave a payable invoice behind.
+  if (!set) { await ctx.pay.voidInvoice(inv.id); fail(409, "bad_state", "Milestone changed while invoicing"); }
   return inv;
 }
 
-export const markMilestonePaid = (db: Db, milestoneId: string) =>
-  db.query("update milestones set status='paid', paid_at=now() where id=$1 and status='invoiced'", [milestoneId]);
+/** Marks an invoiced milestone paid, and completes its engagement once nothing is left to bill or collect. */
+export async function markMilestonePaid(db: Db, milestoneId: string) {
+  const [m] = await db.query("update milestones set status='paid', paid_at=now() where id=$1 and status='invoiced' returning engagement_id", [milestoneId]);
+  if (m) await completeIfSettled(db, m.engagement_id);
+}
+
+/** An active engagement with at least one paid milestone and none pending or invoiced is complete. */
+async function completeIfSettled(db: Db, engagementId: string) {
+  const [e] = await db.query(`update engagements e set status='completed' where e.id=$1 and e.status='active'
+      and exists (select 1 from milestones where engagement_id=e.id and status='paid')
+      and not exists (select 1 from milestones where engagement_id=e.id and status in ('pending','invoiced'))
+    returning org_id`, [engagementId]);
+  if (e) await audit(db, e.org_id, "system", "engagement.completed", { id: engagementId });
+}
+
+/** Operator: add a milestone to an active engagement (scope change). */
+export async function addMilestone(db: Db, engagementId: string, m: { title: string; amountCents: number; dueDays?: number }) {
+  if (!Number.isInteger(m.amountCents) || m.amountCents <= 0) fail(400, "bad_amount", "Milestone amountCents must be a positive integer");
+  return db.tx(async (tx) => {
+    const [e] = await tx.query("select id, org_id, status from engagements where id=$1 for update", [engagementId]);
+    if (!e) fail(404, "engagement_not_found", "Engagement not found");
+    if (e.status !== "active") fail(409, "bad_state", `Engagement is ${e.status}`);
+    const id = newId("ms");
+    await tx.query("insert into milestones (id, engagement_id, title, amount_cents, due_days) values ($1,$2,$3,$4,$5)",
+      [id, engagementId, m.title, m.amountCents, m.dueDays ?? 30]);
+    await audit(tx, e.org_id, "admin", "milestone.added", { engagementId, milestoneId: id, amountCents: m.amountCents });
+    return getEngagement(tx, engagementId);
+  });
+}
+
+/**
+ * Operator: void a milestone that won't be billed. A sent invoice is voided with the provider
+ * first; if the customer already paid it, the milestone is marked paid instead and 409 returned.
+ */
+export async function voidMilestone(ctx: Ctx, milestoneId: string, reason: string) {
+  const [m] = await ctx.db.query(`select m.*, e.org_id from milestones m join engagements e on e.id=m.engagement_id where m.id=$1`, [milestoneId]);
+  if (!m) fail(404, "milestone_not_found", "Milestone not found");
+  if (m.status === "void") return { id: m.id, status: "void" };
+  if (m.status === "paid") fail(409, "already_paid", "Milestone is paid; refund it instead");
+  if (m.status === "invoiced" && m.provider_invoice_id) {
+    if ((await ctx.pay.voidInvoice(m.provider_invoice_id)) === "paid") {
+      await markMilestonePaid(ctx.db, m.id);
+      fail(409, "already_paid", "The customer has already paid this invoice");
+    }
+  }
+  const [done] = await ctx.db.query("update milestones set status='void' where id=$1 and status=$2 returning id", [m.id, m.status]);
+  if (!done) fail(409, "bad_state", "Milestone changed while voiding; try again");
+  await audit(ctx.db, m.org_id, "admin", "milestone.voided", { milestoneId: m.id, wasInvoiced: m.status === "invoiced", reason });
+  await completeIfSettled(ctx.db, m.engagement_id);
+  return { id: m.id, status: "void" };
+}
+
+/** Operator: cancel an engagement, voiding every milestone not yet paid (and its invoice). Paid milestones stay paid. */
+export async function cancelEngagement(ctx: Ctx, engagementId: string, reason: string) {
+  const e = await getEngagement(ctx.db, engagementId);
+  if (e.status === "cancelled") return e;
+  if (e.status === "completed") fail(409, "bad_state", "Engagement is completed");
+  const stillPaid: string[] = [];
+  for (const m of e.milestones.filter((x: any) => x.status === "pending" || x.status === "invoiced")) {
+    try { await voidMilestone(ctx, m.id, reason); }
+    catch (err: any) { if (err?.code === "already_paid") stillPaid.push(m.id); else throw err; }
+  }
+  await ctx.db.query("update engagements set status='cancelled' where id=$1 and status in ('active','proposed','completed')", [engagementId]);
+  await audit(ctx.db, e.org_id, "admin", "engagement.cancelled", { id: engagementId, reason, paidDuringCancel: stillPaid });
+  return { ...(await getEngagement(ctx.db, engagementId)), paidDuringCancel: stillPaid };
+}
 
 // ------------------------------------------------------------- signed licences
 
