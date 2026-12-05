@@ -44,8 +44,9 @@ export async function bootFromEnv(opts: { worker?: boolean } = {}) {
     config: {
       publicUrl: process.env.PUBLIC_URL ?? "http://localhost:3000",
       returnHosts: (process.env.RETURN_HOSTS ?? "rchtch.app,cndctr.app,scalvs.app,cumuluscloud.app,mttrn.app,infinitumcorporation.ai,infinitumfabric.app,infinitumveil.app,infinitumveilvpn.app,firmwallet.app,firmnetwork.app,infinitumcorp.workers.dev")
-        .split(",").map((h) => h.trim().toLowerCase()).filter(Boolean),
-      adminApiKey: adminApiKey.length >= 32 ? adminApiKey : "",
+        // Accept "https://host/path" too: isAllowedOrigin compares hostnames only.
+        .split(",").map((h) => h.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "")).filter(Boolean),
+      adminApiKey: adminApiKey.trim().length >= 32 ? adminApiKey.trim() : "",
       // Trim: a secret pasted with a trailing newline must still match the header.
       cidPartnerKey: (process.env.CID_PARTNER_KEY ?? "").trim(),
 

@@ -185,10 +185,15 @@ export class StripePayments implements PaymentProvider {
           cancelAtPeriodEnd: !!o.cancel_at_period_end,
         };
       }
-      case "checkout.session.completed":
+      case "checkout.session.completed": {
         if (o.mode !== "payment" || o.payment_status !== "paid") return { kind: "ignored", eventId: e.id, type: e.type };
-        return { kind: "checkout.completed", eventId: e.id, sessionId: o.id, paymentIntentId: o.payment_intent ?? undefined, purpose: o.metadata?.purpose,
-          ref: o.metadata?.ref, orgId: o.metadata?.org_id, amountCents: o.amount_total ?? 0 };
+        // Sessions opened by hand in the dashboard carry no metadata; recording
+        // one would violate NOT NULL columns and make Stripe retry forever.
+        const { purpose, ref, org_id: orgId } = o.metadata ?? {};
+        if (!purpose || !ref || !orgId) return { kind: "ignored", eventId: e.id, type: e.type };
+        return { kind: "checkout.completed", eventId: e.id, sessionId: o.id, paymentIntentId: o.payment_intent ?? undefined, purpose,
+          ref, orgId, amountCents: o.amount_total ?? 0 };
+      }
       case "invoice.paid":
         return { kind: "invoice.paid", eventId: e.id, invoiceId: o.id, customerId: o.customer,
           amountCents: o.amount_paid ?? 0, metadata: o.metadata ?? {} };
