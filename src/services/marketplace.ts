@@ -171,23 +171,27 @@ export async function reviewSubmission(db: Db, buyer: Org, submissionId: string,
  * to the buyer's original payment. Rewards already earned for accepted submissions are not refunded.
  */
 export async function cancelMission(ctx: Ctx, buyer: Org, missionId: string) {
-  const [m] = await ctx.db.query(`update missions n set status='cancelled' from missions o
-    where n.id=o.id and n.id=$1 and n.buyer_org_id=$2 and o.status in ('open','pending_funding')
-    returning n.*, o.status as previous_status`, [missionId, buyer.id]);
-  if (!m) fail(404, "mission_not_found", "Mission not found or not cancellable");
-  const unfilled = m.slots - m.slots_filled;
-  // Only funded missions collected money.
-  const refundDue = m.previous_status === "open" ? unfilled * Number(m.reward_cents) + Math.floor(Number(m.fee_cents) * unfilled / m.slots) : 0;
-  let refundId: string | null = null;
-  if (refundDue > 0) {
-    const payment = await paymentFor(ctx.db, "mission", m.id);
-    if (payment) {
-      refundId = (await ctx.pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: refundDue, idempotencyKey: `mission_cancel_${m.id}` })).id;
+  // Row lock so a double click cannot refund the same unfilled slots twice.
+  return ctx.db.tx(async (db) => {
+    const [m] = await db.query("select * from missions where id=$1 and buyer_org_id=$2 for update", [missionId, buyer.id]);
+    if (!m || !["open", "pending_funding"].includes(m.status))
+      fail(404, "mission_not_found", "Mission not found or not cancellable");
+    const previousStatus = m.status;
+    await db.query("update missions set status='cancelled' where id=$1", [m.id]);
+    const unfilled = m.slots - m.slots_filled;
+    // Only funded missions collected money.
+    const refundDue = previousStatus === "open" ? unfilled * Number(m.reward_cents) + Math.floor(Number(m.fee_cents) * unfilled / m.slots) : 0;
+    let refundId: string | null = null;
+    if (refundDue > 0) {
+      const payment = await paymentFor(db, "mission", m.id);
+      if (payment) {
+        refundId = (await ctx.pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: refundDue, idempotencyKey: `mission_cancel_${m.id}` })).id;
+      }
     }
-  }
-  await audit(ctx.db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue, refundId });
-  // refundId is null only when the original payment cannot be matched; the refund then has to be issued manually.
-  return { missionId, refundDueCents: refundDue, refundId, refundIssued: refundId !== null || refundDue === 0 };
+    await audit(db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue, refundId });
+    // refundId is null only when the original payment cannot be matched; the refund then has to be issued manually.
+    return { missionId, refundDueCents: refundDue, refundId, refundIssued: refundId !== null || refundDue === 0 };
+  });
 }
 
 // ------------------------------------------------------------- earnings & payouts

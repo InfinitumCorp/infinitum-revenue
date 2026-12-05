@@ -58,16 +58,20 @@ export const listEngagements = async (db: Db, orgId: string) => {
 };
 
 export async function invoiceMilestone(ctx: Ctx, milestoneId: string) {
-  const [m] = await ctx.db.query(`select m.*, e.org_id, e.title as engagement_title, e.confidential from milestones m
-    join engagements e on e.id=m.engagement_id where m.id=$1`, [milestoneId]);
-  if (!m) fail(404, "milestone_not_found", "Milestone not found");
-  if (m.status !== "pending") fail(409, "bad_state", `Milestone is ${m.status}`);
-  const org = await getOrg(ctx.db, m.org_id);
-  const description = m.confidential ? `Advisory services — ref ${m.engagement_id}` : `${m.engagement_title}: ${m.title}`;
-  const inv = await ctx.pay.sendInvoice({ customerId: await ensureCustomerId(ctx, org), description,
-    amountCents: Number(m.amount_cents), dueDays: m.due_days, metadata: { milestone_id: m.id, org_id: org.id } });
-  await ctx.db.query("update milestones set status='invoiced', provider_invoice_id=$2, invoice_url=$3 where id=$1", [m.id, inv.id, inv.url]);
-  return inv;
+  // Lock the milestone for the whole call: two concurrent operator clicks must
+  // not both send an invoice (the second one would be orphaned and unpaid).
+  return ctx.db.tx(async (db) => {
+    const [m] = await db.query(`select m.*, e.org_id, e.title as engagement_title, e.confidential from milestones m
+      join engagements e on e.id=m.engagement_id where m.id=$1 for update of m`, [milestoneId]);
+    if (!m) fail(404, "milestone_not_found", "Milestone not found");
+    if (m.status !== "pending") fail(409, "bad_state", `Milestone is ${m.status}`);
+    const org = await getOrg(db, m.org_id);
+    const description = m.confidential ? `Advisory services — ref ${m.engagement_id}` : `${m.engagement_title}: ${m.title}`;
+    const inv = await ctx.pay.sendInvoice({ customerId: await ensureCustomerId(ctx, org, db), description,
+      amountCents: Number(m.amount_cents), dueDays: m.due_days, metadata: { milestone_id: m.id, org_id: org.id } });
+    await db.query("update milestones set status='invoiced', provider_invoice_id=$2, invoice_url=$3 where id=$1", [m.id, inv.id, inv.url]);
+    return inv;
+  });
 }
 
 export const markMilestonePaid = (db: Db, milestoneId: string) =>
@@ -104,12 +108,16 @@ export async function issueLicence(ctx: Ctx, a: { orgId: string; product: string
 
 /** Offline-capable check: signature + expiry. Online callers also get revocation status. */
 export async function verifyLicence(ctx: Ctx, token: string) {
-  const [body, sig] = token.split(".");
+  const parts = token.split(".");
+  if (parts.length !== 2) return { valid: false, reason: "malformed" };
+  const [body, sig] = parts;
   if (!body || !sig) return { valid: false, reason: "malformed" };
   const ok = verify(null, Buffer.from(body), createPublicKey(signingKey(ctx)), Buffer.from(sig, "base64url"));
   if (!ok) return { valid: false, reason: "bad_signature" };
-  const payload = JSON.parse(Buffer.from(body, "base64url").toString());
-  if (payload.exp * 1000 < Date.now()) return { valid: false, reason: "expired", payload };
+  let payload: any;
+  try { payload = JSON.parse(Buffer.from(body, "base64url").toString()); } catch { return { valid: false, reason: "malformed" }; }
+  if (!payload || typeof payload !== "object") return { valid: false, reason: "malformed" };
+  if (typeof payload.exp !== "number" || payload.exp * 1000 < Date.now()) return { valid: false, reason: "expired", payload };
   const [row] = await ctx.db.query("select revoked_at from licence_keys where id=$1", [payload.lid]);
   if (row?.revoked_at) return { valid: false, reason: "revoked", payload };
   return { valid: true, payload };

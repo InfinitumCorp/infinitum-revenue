@@ -141,7 +141,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
 
   app.get("/v1/licences/public-key", (c) => c.text(contracts.licencePublicKeyPem(ctx)));
   app.post("/v1/licences/verify", async (c) => {
-    const b = await body(c, z.object({ token: z.string().min(10) }));
+    const b = await body(c, z.object({ token: z.string().min(10).max(8192) }));
     return c.json(await contracts.verifyLicence(ctx, b.token));
   });
 
