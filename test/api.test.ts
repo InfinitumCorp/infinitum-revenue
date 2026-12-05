@@ -318,7 +318,8 @@ describe("contracts, licences, referrals", () => {
   it("pays referral commission on referred invoices", async () => {
     const partner = await signup("Partner");
     await call("POST", "/v1/referral-codes", partner.apiKey, { code: "veil-launch" });
-    const referred = await signup("NewCo", "business", "VEIL-LAUNCH");
+    // Codes are stored uppercase; a lowercase signup must still attribute.
+    const referred = await signup("NewCo", "business", "veil-launch");
     await call("POST", "/v1/billing/portal", referred.apiKey); // creates the customer
     await webhook({ kind: "invoice.paid", invoiceId: "in_r", customerId: `cus_${referred.orgId}`, amountCents: 9900, metadata: {} } as any);
     expect((await call("GET", "/v1/earnings", partner.apiKey)).body.pendingCents).toBe(1980);
