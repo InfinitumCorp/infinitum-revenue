@@ -42,16 +42,24 @@ export async function orgForCid(ctx: Ctx, claims: { sub: string; email?: string;
     "select o.* from cid_links l join orgs o on o.id=l.org_id where l.subject=$1", [claims.sub]))[0];
   const existing = await find(ctx.db);
   if (existing) return existing;
-  return ctx.db.tx(async (db) => {
-    const again = await find(db);
-    if (again) return again;
-    const id = newId("org");
-    await db.query("insert into orgs (id, name, email, kind) values ($1,$2,$3,'individual')",
-      [id, (claims.name || claims.email || "Cumulus ID user").slice(0, 200), claims.email ?? null]);
-    await db.query("insert into cid_links (subject, org_id) values ($1,$2)", [claims.sub, id]);
-    await audit(db, id, "system", "org.created", { kind: "individual", via: "cumulus_id" });
-    return (await find(db))!;
-  });
+  try {
+    return await ctx.db.tx(async (db) => {
+      const again = await find(db);
+      if (again) return again;
+      const id = newId("org");
+      await db.query("insert into orgs (id, name, email, kind) values ($1,$2,$3,'individual')",
+        [id, (claims.name || claims.email || "Cumulus ID user").slice(0, 200), claims.email ?? null]);
+      await db.query("insert into cid_links (subject, org_id) values ($1,$2)", [claims.sub, id]);
+      await audit(db, id, "system", "org.created", { kind: "individual", via: "cumulus_id" });
+      return (await find(db))!;
+    });
+  } catch (err) {
+    // A parallel first request can insert the same subject between our lookup
+    // and this transaction (unique cid_links.subject). Use its org.
+    const winner = await find(ctx.db);
+    if (winner) return winner;
+    throw err;
+  }
 }
 
 /**
@@ -87,10 +95,11 @@ export async function getOrg(db: Db, id: string): Promise<Org> {
   return o ?? fail(404, "org_not_found", "Organisation not found");
 }
 
-async function customerId(ctx: Ctx, org: Org) {
+/** `db` must be the transaction handle when the caller already holds one. */
+async function customerId(ctx: Ctx, org: Org, db: Db = ctx.db) {
   if (org.provider_customer_id) return org.provider_customer_id;
   const cid = await ctx.pay.ensureCustomer({ id: org.id, name: org.name, email: org.email });
-  await ctx.db.query("update orgs set provider_customer_id=$2 where id=$1", [org.id, cid]);
+  await db.query("update orgs set provider_customer_id=$2 where id=$1", [org.id, cid]);
   org.provider_customer_id = cid;
   return cid;
 }
@@ -252,6 +261,11 @@ export async function recordUsage(ctx: Ctx, org: Org, a: { meter: string; quanti
     const [dupe] = await db.query("select * from usage_events where org_id=$1 and idempotency_key=$2", [org.id, a.idempotencyKey]);
     if (dupe) return { event: dupe, replay: true, overageQty: 0 };
     await db.query("select pg_advisory_xact_lock(hashtext($1))", [`${org.id}:${meter.id}`]);
+    // The first check ran before the lock: another request with the same key may
+    // have committed while we waited. Re-read so it becomes a replay, not a
+    // unique violation from the insert below (two pooled Postgres connections).
+    const [raced] = await db.query("select * from usage_events where org_id=$1 and idempotency_key=$2", [org.id, a.idempotencyKey]);
+    if (raced) return { event: raced, replay: true, overageQty: 0 };
 
     const { plan, sub } = await effectivePlan(db, org.id, meter.product);
     const { start, end } = periodFor(sub);
@@ -274,13 +288,21 @@ export async function recordUsage(ctx: Ctx, org: Org, a: { meter: string; quanti
           fail(402, "quota_exceeded", `${meter.unit} allowance used (${included}). Upgrade the plan or add credits.`);
         billedAs = "credits";
         cost = charge;
-        await db.query("insert into credit_ledger (id, org_id, delta_cents, reason, ref) values ($1,$2,$3,'usage',$4)",
-          [newId("cred"), org.id, -charge, id]);
       }
     }
+    // Insert before charging credits: `do nothing` keeps a lost race from
+    // charging twice, since the conflict path returns without the ledger row.
     const [event] = await db.query(
       `insert into usage_events (id, org_id, meter, quantity, billed_as, cost_cents, idempotency_key)
-       values ($1,$2,$3,$4,$5,$6,$7) returning *`, [id, org.id, meter.id, a.quantity, billedAs, cost, a.idempotencyKey]);
+       values ($1,$2,$3,$4,$5,$6,$7) on conflict (org_id, idempotency_key) do nothing returning *`,
+      [id, org.id, meter.id, a.quantity, billedAs, cost, a.idempotencyKey]);
+    if (!event) {
+      const [existing] = await db.query("select * from usage_events where org_id=$1 and idempotency_key=$2", [org.id, a.idempotencyKey]);
+      return { event: existing, replay: true, overageQty: 0 };
+    }
+    if (billedAs === "credits")
+      await db.query("insert into credit_ledger (id, org_id, delta_cents, reason, ref) values ($1,$2,$3,'usage',$4)",
+        [newId("cred"), org.id, -cost, id]);
     return { event, replay: false, overageQty: billedAs === "overage" ? extra : 0 };
   });
 
@@ -304,7 +326,9 @@ export async function flushUnreportedUsage(ctx: Ctx) {
     where u.billed_as='overage' and u.reported_at is null order by occurred_at limit 500`);
   let sent = 0;
   for (const r of rows) {
-    const unit = getMeter(r.meter)!.unitPriceCents;
+    // A meter can be retired from the catalog after events were recorded; fall
+    // back to the recorded quantity instead of aborting the whole flush.
+    const unit = getMeter(r.meter)?.unitPriceCents ?? 0;
     const qty = unit ? Number(r.cost_cents) / unit : Number(r.quantity); // overage part only
     try {
       await ctx.pay.reportUsage({ customerId: r.provider_customer_id, meter: r.meter, quantity: qty, identifier: r.id, timestamp: new Date(r.occurred_at) });
