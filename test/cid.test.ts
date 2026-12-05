@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
-import { migrate, pgliteDb, type Db } from "../src/db.js";
+import { migrate, newId, pgliteDb, type Db } from "../src/db.js";
 import { FakePayments } from "../src/payments.js";
 import type { Ctx } from "../src/context.js";
 import { createCidVerifier } from "../src/cid.js";
+import { orgForCid } from "../src/services/billing.js";
 
 const ISSUER = "https://id.cumuluscloud.test/realms/cumulus";
 const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -82,5 +83,35 @@ describe("customer API with a Cumulus ID token", () => {
 
   it("rejects a bad token", async () => {
     expect((await call("GET", "/v1/me/entitlements", "h.bad.s")).status).toBe(401);
+  });
+});
+
+describe("Cumulus ID org adoption", () => {
+  it("returns the winning org when a parallel first request inserts the link first", async () => {
+    const db = await pgliteDb();
+    await migrate(db);
+    const sub = "cid-race";
+    const winner = newId("org");
+    await db.query("insert into orgs (id, name, kind) values ($1, 'Winner', 'individual')", [winner]);
+    await db.query("insert into cid_links (subject, org_id) values ($1, $2)", [sub, winner]);
+
+    // Hide the winner from the pre-check and the in-transaction re-check, so the
+    // insert hits the unique index and the recovery path has to run.
+    let hidden = 0;
+    const wrapper = (d: Db): Db => ({
+      query: async (q, p = []) => {
+        if (q.includes("from cid_links l join orgs") && hidden < 2) { hidden++; return []; }
+        return d.query(q, p);
+      },
+      tx: (fn) => d.tx((t) => fn(wrapper(t))),
+      exec: (q) => d.exec(q),
+    });
+    const ctx: Ctx = {
+      db: wrapper(db), pay: new FakePayments(),
+      config: { publicUrl: "https://infinitum.test", returnHosts: [], adminApiKey: "a".repeat(40), tokenPayoutsEnabled: false },
+    };
+    const org = await orgForCid(ctx, { sub });
+    expect(org.id).toBe(winner);
+    expect((await db.query<{ n: number }>("select count(*)::int as n from orgs where id <> $1", [winner]))[0].n).toBe(0);
   });
 });

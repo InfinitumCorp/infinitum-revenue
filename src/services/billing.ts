@@ -69,18 +69,33 @@ export async function orgForCid(ctx: Ctx, claims: { sub: string; email?: string;
  */
 export async function linkOrgToCid(db: Db, org: Org, subject: string) {
   if (org.kind === "government" || org.kind === "military") fail(403, "forbidden", "This organisation is managed by Infinitum");
-  return db.tx(async (tx) => {
-    const [bySubject] = await tx.query<{ org_id: string }>("select org_id from cid_links where subject=$1", [subject]);
-    if (bySubject) {
-      if (bySubject.org_id === org.id) return { linked: true, orgId: org.id };
+  const current = async () => ({
+    subject: (await db.query<{ org_id: string }>("select org_id from cid_links where subject=$1", [subject]))[0] ?? null,
+    org: (await db.query<{ subject: string }>("select subject from cid_links where org_id=$1", [org.id]))[0] ?? null,
+  });
+  try {
+    return await db.tx(async (tx) => {
+      const [bySubject] = await tx.query<{ org_id: string }>("select org_id from cid_links where subject=$1", [subject]);
+      if (bySubject) {
+        if (bySubject.org_id === org.id) return { linked: true, orgId: org.id };
+        return fail(409, "cid_already_linked", "This Cumulus ID already has a billing organisation");
+      }
+      const [byOrg] = await tx.query<{ subject: string }>("select subject from cid_links where org_id=$1", [org.id]);
+      if (byOrg) return fail(409, "org_already_linked", "This organisation belongs to another Cumulus ID");
+      await tx.query("insert into cid_links (subject, org_id) values ($1,$2)", [subject, org.id]);
+      await audit(tx, org.id, "system", "org.cid_linked", { via: "billing_hub" });
+      return { linked: true, orgId: org.id };
+    });
+  } catch (err) {
+    // A parallel link can win the unique index between our checks and the insert.
+    const now = await current();
+    if (now.subject) {
+      if (now.subject.org_id === org.id) return { linked: true, orgId: org.id };
       return fail(409, "cid_already_linked", "This Cumulus ID already has a billing organisation");
     }
-    const [byOrg] = await tx.query<{ subject: string }>("select subject from cid_links where org_id=$1", [org.id]);
-    if (byOrg) return fail(409, "org_already_linked", "This organisation belongs to another Cumulus ID");
-    await tx.query("insert into cid_links (subject, org_id) values ($1,$2)", [subject, org.id]);
-    await audit(tx, org.id, "system", "org.cid_linked", { via: "billing_hub" });
-    return { linked: true, orgId: org.id };
-  });
+    if (now.org) return fail(409, "org_already_linked", "This organisation belongs to another Cumulus ID");
+    throw err;
+  }
 }
 
 /** A customer renaming their org or switching it between individual and business (never government or military). */
