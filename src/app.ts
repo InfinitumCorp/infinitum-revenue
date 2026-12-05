@@ -82,7 +82,7 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
   // Only allow-listed https origins get CORS; admin and webhook routes never do.
   const productCors = cors({
     origin: (origin) => (billing.isAllowedOrigin(ctx, origin) ? origin : null),
-    allowHeaders: ["authorization", "content-type", "x-recaptcha-token"], allowMethods: ["GET", "POST", "OPTIONS"], maxAge: 600,
+    allowHeaders: ["authorization", "content-type", "x-recaptcha-token"], allowMethods: ["GET", "POST", "DELETE", "OPTIONS"], maxAge: 600,
   });
   app.use("/v1/*", async (c, next) => {
     const p = c.req.path;

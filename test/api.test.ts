@@ -399,6 +399,10 @@ describe("app return URLs and CORS", () => {
     expect((await pre("/v1/subscriptions/checkout", "https://scalvs.app")).headers.get("access-control-allow-origin")).toBe("https://scalvs.app");
     expect((await pre("/v1/subscriptions/checkout", "https://evil.example")).headers.get("access-control-allow-origin")).toBeNull();
     expect((await pre("/v1/admin/reports/revenue", "https://scalvs.app")).headers.get("access-control-allow-origin")).toBeNull();
+    // Browser apps withdraw consent with DELETE; the preflight must allow it.
+    const del = await app.request("/v1/consents/hrvst", { method: "OPTIONS",
+      headers: { origin: "https://scalvs.app", "access-control-request-method": "DELETE" } });
+    expect(del.headers.get("access-control-allow-methods")).toContain("DELETE");
   });
 
   it("allow-lists METATRON¹⁰⁰ at mttrn.app in the deployed RETURN_HOSTS", async () => {
