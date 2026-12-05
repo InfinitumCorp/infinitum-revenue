@@ -267,6 +267,15 @@ create index if not exists drop_registrations_ip_idx on drop_registrations(ip_ha
 `;
 
 /**
+ * Balance invoices for deposit hardware orders. Kept out of the base migration
+ * because that one has already been applied; `invoiceOrderBalance` stores the
+ * invoice id here so an operator cannot invoice the same balance twice.
+ */
+export const ORDER_BALANCE_SCHEMA_SQL = String.raw`
+alter table orders add column if not exists balance_invoice_id text;
+`;
+
+/**
  * Cumulus ID sign-in (12 Nov 2026): a product app may call the customer API with the user's
  * Cumulus ID access token. Each Cumulus ID subject maps to one billing org, created on first use.
  * Shipped as its own migration so the applied ones stay untouched.

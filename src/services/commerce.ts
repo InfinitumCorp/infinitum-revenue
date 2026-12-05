@@ -40,16 +40,23 @@ export async function markOrderCheckoutPaid(db: Db, orderId: string) {
 
 /** Operator action when units are ready to ship: invoice the remaining balance. */
 export async function invoiceOrderBalance(ctx: Ctx, orderId: string) {
-  const [o] = await ctx.db.query("select * from orders where id=$1", [orderId]);
-  if (!o) fail(404, "order_not_found", "Order not found");
-  if (o.status !== "deposit_paid") fail(409, "bad_state", `Order is ${o.status}; only deposit_paid orders have a balance to invoice`);
-  const [org] = await ctx.db.query<Org>("select * from orgs where id=$1", [o.org_id]);
-  const inv = await ctx.pay.sendInvoice({
-    customerId: await ensureCustomerId(ctx, org), description: `Balance for order ${o.id}`,
-    amountCents: Number(o.balance_cents), dueDays: 14, metadata: { order_id: o.id, org_id: o.org_id },
+  // The status stays deposit_paid until the balance is paid, so the invoice id
+  // is the only record that the balance was already invoiced. The row lock
+  // makes two operator clicks (even sequential ones) send exactly one invoice.
+  return ctx.db.tx(async (db) => {
+    const [o] = await db.query("select * from orders where id=$1 for update", [orderId]);
+    if (!o) fail(404, "order_not_found", "Order not found");
+    if (o.status !== "deposit_paid") fail(409, "bad_state", `Order is ${o.status}; only deposit_paid orders have a balance to invoice`);
+    if (o.balance_invoice_id) fail(409, "balance_already_invoiced", "The balance has already been invoiced");
+    const [org] = await db.query<Org>("select * from orgs where id=$1", [o.org_id]);
+    const inv = await ctx.pay.sendInvoice({
+      customerId: await ensureCustomerId(ctx, org, db), description: `Balance for order ${o.id}`,
+      amountCents: Number(o.balance_cents), dueDays: 14, metadata: { order_id: o.id, org_id: o.org_id },
+    });
+    await db.query("update orders set balance_invoice_id=$2 where id=$1", [o.id, inv.id]);
+    await audit(db, o.org_id, "admin", "order.balance_invoiced", { orderId, invoiceId: inv.id });
+    return inv;
   });
-  await audit(ctx.db, o.org_id, "admin", "order.balance_invoiced", { orderId, invoiceId: inv.id });
-  return inv;
 }
 
 export async function markOrderBalancePaid(db: Db, orderId: string) {
