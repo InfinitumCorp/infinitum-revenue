@@ -4,6 +4,7 @@ import type { PaymentProvider } from "./payments.js";
 import type { GeoIndex } from "./geo/dat.js";
 import { currentGeo } from "./geo/hook.js";
 import type { CidVerifier } from "./cid.js";
+import { AtRest, PLAINTEXT_ATREST } from "./crypto/atrest.js";
 
 export interface Config {
   publicUrl: string;            // where Checkout returns the customer, e.g. https://infinitumcorporation.ai
@@ -35,6 +36,12 @@ export interface Ctx {
   db: Db;
   pay: PaymentProvider;
   config: Config;
+  /**
+   * inf512-v1 at-rest sealing for sensitive DB fields (512-bit key material,
+   * AES-256-GCM). Built from INF512_MASTER_KEY; when unset it degrades to
+   * plaintext with one warning, so behaviour is unchanged.
+   */
+  atrest?: AtRest;
   /** Set only when Always Free AWS adapters are configured. */
   aws?: AwsHooks;
   /** Best-effort AWS calls for this request. The Worker drains them with waitUntil. */
@@ -60,3 +67,6 @@ export async function audit(db: Db, orgId: string | null, actor: string, action:
   await db.query("insert into audit_log (id, org_id, actor, action, detail) values ($1,$2,$3,$4,$5)",
     [newId("aud"), orgId, actor, action, JSON.stringify(payload)]);
 }
+
+/** The Ctx at-rest sealer, defaulting to plaintext behaviour when absent. */
+export const atrestOf = (ctx: Ctx): AtRest => ctx.atrest ?? PLAINTEXT_ATREST;

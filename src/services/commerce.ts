@@ -1,6 +1,7 @@
 /** Hardware orders (pay in full or deposit + balance invoice) and leasing. */
 import { newId, type Db } from "../db.js";
-import { type Ctx, fail, audit } from "../context.js";
+import { atrestOf, type Ctx, fail, audit } from "../context.js";
+import { PURPOSE } from "../crypto/atrest.js";
 import { getSku } from "../catalog.js";
 import { ensureCustomerId, type Org } from "./billing.js";
 
@@ -29,7 +30,9 @@ export async function createOrder(ctx: Ctx, org: Org, a: { items: { sku: string;
   await ctx.db.query(
     `insert into orders (id, org_id, status, items, total_cents, due_now_cents, balance_cents, provider_session_id, shipping)
      values ($1,$2,'pending_payment',$3,$4,$5,$6,$7,$8)`,
-    [id, org.id, JSON.stringify(lines), total, dueNow, total - dueNow, session.id, JSON.stringify(a.shipping ?? null)]);
+    // Shipping is the customer's postal address: inf512-sealed at rest (jsonb envelope).
+    [id, org.id, JSON.stringify(lines), total, dueNow, total - dueNow, session.id,
+      JSON.stringify(await atrestOf(ctx).sealJson(PURPOSE.orderShipping, id, a.shipping ?? null))]);
   return { orderId: id, totalCents: total, dueNowCents: dueNow, balanceCents: total - dueNow, checkoutUrl: session.url };
 }
 
@@ -71,3 +74,9 @@ export async function markOrderFulfilled(ctx: Ctx, orderId: string) {
 
 export const listOrders = (db: Db, orgId: string) =>
   db.query("select * from orders where org_id=$1 order by created_at desc", [orgId]);
+
+/** One order with the inf512-sealed shipping address opened (legacy plaintext passes through). */
+export async function openOrderShipping(ctx: Ctx, row: Record<string, any>): Promise<Record<string, any>> {
+  if (row?.shipping) row.shipping = await atrestOf(ctx).openJson(PURPOSE.orderShipping, String(row.id), row.shipping);
+  return row;
+}
