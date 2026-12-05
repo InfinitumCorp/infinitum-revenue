@@ -59,6 +59,7 @@ Set secrets with `npx wrangler secret put <NAME>` (or in the Cloudflare dashboar
 | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | secret, optional | All three are required before either AWS adapter below turns on. `AWS_SESSION_TOKEN` is optional (temporary credentials). Unset, or set without the adapter's own variable, leaves behavior unchanged. |
 | `SNS_TOPIC_ARN` | var, optional | After a verified Stripe webhook is processed (not on a bad signature, not on a duplicate), publish a minimal id-only notice to this SNS topic. |
 | `CLOUDWATCH_NAMESPACE` | var, optional | Namespace for the three custom metrics below. Standard resolution, no dimensions. |
+| `INF512_MASTER_KEY` | secret, optional | inf512-v1 at-rest sealing of sensitive DB fields (org email, order shipping, licence tokens, payout wallets). 64 bytes as 128 hex chars or base64. Unset keeps records plaintext with one warning. See `SECURITY-ENCRYPTION.md`. |
 
 ### Optional AWS (Always Free)
 

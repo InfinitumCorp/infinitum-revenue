@@ -6,6 +6,7 @@ import { createApp } from "./app.js";
 import { emptyGeoIndex, loadGeoDatasets, type GeoIndex } from "./geo/dat.js";
 import { geoDataDir, readPersistedGeoRouting, resolveGeoEnabled } from "./geo/settings.js";
 import { createCidVerifier, DEFAULT_CID_ISSUER } from "./cid.js";
+import { atRestFromEnv } from "./crypto/atrest.js";
 
 /**
  * Builds the app from environment variables. Without DATABASE_URL / STRIPE_SECRET_KEY it runs fully local.
@@ -41,6 +42,8 @@ export async function bootFromEnv(opts: { worker?: boolean } = {}) {
   }
   const ctx: Ctx = {
     db, pay, geo,
+    // inf512-v1 at-rest sealing. Unset INF512_MASTER_KEY keeps plaintext behaviour.
+    atrest: atRestFromEnv(),
     config: {
       publicUrl: process.env.PUBLIC_URL ?? "http://localhost:3000",
       returnHosts: (process.env.RETURN_HOSTS ?? "rchtch.app,cndctr.app,scalvs.app,cumuluscloud.app,mttrn.app,infinitumcorporation.ai,infinitumfabric.app,infinitumveil.app,infinitumveilvpn.app,firmwallet.app,firmnetwork.app,infinitumcorp.workers.dev")
