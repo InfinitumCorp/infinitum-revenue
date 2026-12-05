@@ -115,6 +115,11 @@ export async function register(ctx: Ctx, input: { wallet: string; picks: string[
       "select count(*)::text as n from drop_registrations where ip_hash = $1 and created_at > now() - interval '24 hours'", [hash]);
     if (Number(r?.n ?? 0) >= MAX_NEW_PER_IP_PER_DAY) fail(429, "too_many_wallets", "Too many wallets registered from this connection today. Try again tomorrow.");
   }
-  await db.query("insert into drop_registrations (wallet, picks, ip_hash) values ($1, $2, $3) on conflict (wallet) do nothing", [wallet, picks, hash]);
-  return { ...(await entry(db, wallet))!, created: true };
+  const [inserted] = await db.query(
+    "insert into drop_registrations (wallet, picks, ip_hash) values ($1, $2, $3) on conflict (wallet) do nothing returning wallet",
+    [wallet, picks, hash]);
+  // Another request may have registered the same wallet between the lookup and
+  // the insert; keep the original place in line but apply this request's picks.
+  if (!inserted) await db.query("update drop_registrations set picks = $2, updated_at = now() where wallet = $1", [wallet, picks]);
+  return { ...(await entry(db, wallet))!, created: !!inserted };
 }

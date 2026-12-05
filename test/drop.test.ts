@@ -65,6 +65,25 @@ describe("Genesis Drop", () => {
     expect((await call("GET", "/v1/drop")).body.tiers[0].taken).toBe(2);
   });
 
+  it("treats a wallet registered by a concurrent request as an update", async () => {
+    const w = wallet();
+    let raced = false;
+    const wrapper: Db = {
+      query: async (q, p = []) => {
+        if (!raced && q.startsWith("insert into drop_registrations")) {
+          raced = true;
+          await db.query("insert into drop_registrations (wallet, picks) values ($1,$2)", [w, ["FIRM"]]);
+        }
+        return db.query(q, p);
+      },
+      tx: (fn) => db.tx(fn),
+      exec: (q) => db.exec(q),
+    };
+    const r = await register({ ...ctx, db: wrapper }, { wallet: w, picks: ["VEIL"] });
+    expect(r).toMatchObject({ created: false, picks: ["VEIL"] });
+    expect((await db.query<{ n: number }>("select count(*)::int as n from drop_registrations where wallet=$1", [w]))[0].n).toBe(1);
+  });
+
   it("rejects non-Solana addresses, unknown tokens and unregistered lookups", async () => {
     expect((await call("POST", "/v1/drop/registrations", { wallet: "0x7a3F9c0000000000000000000000000000c41E", picks: ["FIRM"] })).body.error.code)
       .toMatch(/invalid_(wallet|request)/);
