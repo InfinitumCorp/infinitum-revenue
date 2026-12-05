@@ -4,6 +4,7 @@ import { createApp } from "../src/app.js";
 import { migrate, pgliteDb, type Db } from "../src/db.js";
 import { FakePayments, type PaymentEvent } from "../src/payments.js";
 import type { Ctx } from "../src/context.js";
+import { flushUnreportedUsage } from "../src/services/billing.js";
 
 const ADMIN = "a".repeat(40);
 let db: Db, pay: FakePayments, ctx: Ctx, app: ReturnType<typeof createApp>, evt = 0;
@@ -86,6 +87,51 @@ describe("usage, free tiers and prepaid credits", () => {
     const ent = await call("GET", "/v1/me/entitlements", apiKey);
     expect(ent.body.credits_cents).toBe(2480);
   });
+
+  it("adopts the event a concurrent request inserted instead of charging a second time", async () => {
+    const { apiKey, orgId } = await signup("Race", "individual");
+    const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_25" });
+    await webhook({ kind: "checkout.completed", sessionId: co.body.id, purpose: "credits", ref: "credits_25", orgId, amountCents: 2500 } as any);
+    const before = (await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents;
+
+    // Simulate the other pooled connection committing the same idempotency key
+    // while this one is between its post-lock re-read and the insert.
+    let raced = false;
+    const wrapper = (d: Db): Db => ({
+      query: async (q, p = []) => {
+        if (!raced && q.includes("insert into usage_events")) {
+          raced = true;
+          const [, o, meter, quantity, billedAs, cost, key] = p as any[];
+          // Same transaction handle: the outer connection only runs one thing at a time.
+          await d.query(`insert into usage_events (id, org_id, meter, quantity, billed_as, cost_cents, idempotency_key)
+            values ('use_winner',$1,$2,$3,$4,$5,$6)`, [o, meter, quantity, billedAs, cost, key]);
+        }
+        return d.query(q, p);
+      },
+      tx: (fn) => d.tx((t) => fn(wrapper(t))),
+      exec: (q) => d.exec(q),
+    });
+    const racedApp = createApp({ ...ctx, db: wrapper(db) });
+    const res = await racedApp.request("/v1/usage", { method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ meter: "scalvs_agent_task", quantity: 150, idempotencyKey: "race" }) });
+    expect(res.status).toBe(200);
+    expect((await res.json() as any).replay).toBe(true);
+    expect((await db.query<{ n: number }>("select count(*)::int as n from usage_events where org_id=$1", [orgId]))[0].n).toBe(1);
+    expect((await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents).toBe(before);
+  });
+});
+
+describe("usage flush", () => {
+  it("keeps reporting when a recorded meter has been retired from the catalog", async () => {
+    const { orgId } = await signup("Flush", "individual");
+    await db.query("update orgs set provider_customer_id=$2 where id=$1", [orgId, "cus_flush"]);
+    await db.query(`insert into usage_events (id, org_id, meter, quantity, billed_as, cost_cents, idempotency_key) values
+      ('use_gone',$1,'retired_meter',5,'overage',10,'g1'), ('use_live',$1,'scalvs_agent_task',3,'overage',6,'g2')`, [orgId]);
+    const out = await flushUnreportedUsage(ctx);
+    expect(out).toEqual({ pending: 2, sent: 2 });
+    expect((await db.query<{ reported_at: Date | null }>("select reported_at from usage_events where id='use_gone'"))[0].reported_at).not.toBeNull();
+  });
 });
 
 describe("subscriptions", () => {
@@ -135,6 +181,9 @@ describe("hardware", () => {
     expect((await call("POST", `/v1/admin/orders/${o.body.orderId}/fulfil`, ADMIN)).status).toBe(409);
 
     await call("POST", `/v1/admin/orders/${o.body.orderId}/invoice-balance`, ADMIN);
+    // A second click before payment must not send a second, orphaned invoice.
+    expect((await call("POST", `/v1/admin/orders/${o.body.orderId}/invoice-balance`, ADMIN)).body.error.code).toBe("balance_already_invoiced");
+    expect(pay.calls.filter((c) => c.op === "sendInvoice").length).toBe(1);
     await webhook({ kind: "invoice.paid", invoiceId: "in_1", customerId: `cus_${orgId}`, amountCents: 399840, metadata: { order_id: o.body.orderId } } as any);
     expect((await call("POST", `/v1/admin/orders/${o.body.orderId}/fulfil`, ADMIN)).body.status).toBe("fulfilled");
     expect((await call("POST", "/v1/orders", apiKey, { items: [{ sku: "daemon_warden_site", quantity: 1 }] })).body.error.code).toBe("contact_sales");
@@ -189,6 +238,9 @@ describe("data marketplace", () => {
     expect(c.body.refundDueCents).toBe(1500 + 300);
     expect(c.body.refundIssued).toBe(true);
     expect(pay.calls.find((x) => x.op === "refund")!.args).toMatchObject({ paymentIntentId: "pi_mission", amountCents: 1800 });
+    // Cancelling again must not issue a second refund.
+    expect((await call("POST", `/v1/missions/${m.body.missionId}/cancel`, buyer.apiKey)).status).toBe(404);
+    expect(pay.calls.filter((x) => x.op === "refund")).toHaveLength(1);
   });
 
   it("does not pay the same earnings twice when recording a successful transfer fails", async () => {
@@ -246,6 +298,8 @@ describe("contracts, licences, referrals", () => {
     const ms = e.body.milestones[0];
     await call("POST", `/v1/admin/milestones/${ms.id}/invoice`, ADMIN);
     expect(pay.calls.find((c) => c.op === "sendInvoice")!.args.description).not.toContain("ODIN");
+    // Invoicing twice would leave the second invoice orphaned.
+    expect((await call("POST", `/v1/admin/milestones/${ms.id}/invoice`, ADMIN)).body.error.code).toBe("bad_state");
     await webhook({ kind: "invoice.paid", invoiceId: "in_m", customerId: `cus_${army.orgId}`, amountCents: 25000000, metadata: { milestone_id: ms.id } } as any);
     expect((await call("GET", "/v1/engagements", army.apiKey)).body[0].milestones[0].status).toBe("paid");
   });
@@ -256,6 +310,7 @@ describe("contracts, licences, referrals", () => {
     expect((await call("POST", "/v1/licences/verify", undefined, { token: l.body.token })).body.valid).toBe(true);
     const tampered = l.body.token.replace(/^./, (c: string) => (c === "e" ? "f" : "e"));
     expect((await call("POST", "/v1/licences/verify", undefined, { token: tampered })).body.valid).toBe(false);
+    expect((await call("POST", "/v1/licences/verify", undefined, { token: `${l.body.token}.junk` })).body.reason).toBe("malformed");
     await call("DELETE", `/v1/admin/licences/${l.body.licenceId}`, ADMIN);
     expect((await call("POST", "/v1/licences/verify", undefined, { token: l.body.token })).body.reason).toBe("revoked");
   });
