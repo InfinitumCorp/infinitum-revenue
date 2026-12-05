@@ -1,11 +1,11 @@
 import { defineConfig } from "vitest/config";
-
-// PGlite compiles Postgres to WASM per test file. With the files running in
-// parallel the first hook in a worker can take well over the 5s/10s defaults,
-// so give startup and the embedded database room before calling it a failure.
+// Every test file boots its own embedded PGlite (WASM Postgres) and applies the
+// schema. Running all files at once starves the machine and makes hook/test
+// startup blow past the default timeouts, so cap the workers and allow room.
 export default defineConfig({
   test: {
-    testTimeout: 30_000,
-    hookTimeout: 30_000,
+    maxWorkers: 3,
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
   },
 });
