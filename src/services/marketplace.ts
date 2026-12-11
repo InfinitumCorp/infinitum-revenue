@@ -9,7 +9,8 @@
  *  - earnings are held for the product's refund window before they can be paid out.
  */
 import { newId, type Db } from "../db.js";
-import { type Ctx, fail, audit } from "../context.js";
+import { atrestOf, type Ctx, fail, audit } from "../context.js";
+import { PURPOSE as ATREST_PURPOSE } from "../crypto/atrest.js";
 import { getMarketplace, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
 import { ensureCustomerId, type Org } from "./billing.js";
 import { paymentFor } from "./refunds.js";
@@ -216,12 +217,18 @@ export async function setupPayoutAccount(ctx: Ctx, org: Org, a: { method: "bank"
   if (a.method === "token") {
     if (!ctx.config.tokenPayoutsEnabled) fail(403, "token_payouts_disabled", "Token payouts are not enabled");
     if (!a.walletAddress || !["ethereum", "base", "solana"].includes(a.network ?? "")) fail(400, "bad_wallet", "walletAddress and network (ethereum|base|solana) are required");
+    // The wallet address is a financial identifier: inf512-sealed at rest.
+    const sealedWallet = await atrestOf(ctx).sealText(ATREST_PURPOSE.payoutWallet, org.id, a.walletAddress);
     await ctx.db.query(`insert into payout_accounts (org_id, method, wallet_address, network) values ($1,'token',$2,$3)
-      on conflict (org_id) do update set method='token', wallet_address=$2, network=$3, updated_at=now()`, [org.id, a.walletAddress, a.network]);
+      on conflict (org_id) do update set method='token', wallet_address=$2, network=$3, updated_at=now()`, [org.id, sealedWallet, a.network]);
     return { method: "token" };
   }
   const [existing] = await ctx.db.query("select provider_account_id from payout_accounts where org_id=$1", [org.id]);
-  const link = await ctx.pay.connectOnboarding({ existingAccountId: existing?.provider_account_id, email: org.email,
+  const link = await ctx.pay.connectOnboarding({ existingAccountId: existing?.provider_account_id,
+    // Email may be inf512-sealed at rest; open it before handing it to the provider.
+    email: org.email?.startsWith("inf5:")
+      ? await atrestOf(ctx).openText(ATREST_PURPOSE.orgEmail, org.id, org.email)
+      : org.email,
     returnUrl: `${ctx.config.publicUrl}/earnings` });
   await ctx.db.query(`insert into payout_accounts (org_id, method, provider_account_id) values ($1,'bank',$2)
     on conflict (org_id) do update set method='bank', provider_account_id=$2, updated_at=now()`, [org.id, link.accountId]);
@@ -244,7 +251,11 @@ export async function requestPayout(ctx: Ctx, org: Org) {
   });
 
   if (acct.method === "token") {
-    // Settled by the on-chain settlement worker (USDC/product token via FIRM Wallet); stays 'pending' until it confirms.
+    // The on-chain settlement worker (USDC/product token via FIRM Wallet) reads the
+    // wallet address from this row; open the inf512 envelope for it. Stays 'pending' until it confirms.
+    if (typeof acct.wallet_address === "string" && acct.wallet_address.startsWith("inf5:"))
+      await ctx.db.query("update payout_accounts set wallet_address=$2 where org_id=$1",
+        [org.id, await atrestOf(ctx).openText(ATREST_PURPOSE.payoutWallet, org.id, acct.wallet_address)]);
     return { ...payout, status: "pending" };
   }
   let sentId: string | undefined;

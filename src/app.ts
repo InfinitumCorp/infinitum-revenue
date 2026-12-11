@@ -253,7 +253,11 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
       shipping: z.record(z.string(), z.unknown()).optional() }));
     return c.json(await commerce.createOrder(ctx, c.get("org"), b), 201);
   });
-  v1.get("/orders", async (c) => c.json(await commerce.listOrders(db, c.get("org").id)));
+  v1.get("/orders", async (c) => {
+    const rows = await commerce.listOrders(db, c.get("org").id);
+    for (const row of rows) await commerce.openOrderShipping(ctx, row);
+    return c.json(rows);
+  });
 
   v1.post("/consents", async (c) => {
     const b = await body(c, z.object({ product, purpose: z.string().default("data_licensing") }));

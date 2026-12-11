@@ -1,7 +1,8 @@
 /** Orgs, API keys, subscriptions, entitlements, metered usage and prepaid credits. */
 import { createHash, randomBytes } from "node:crypto";
 import { newId, type Db } from "../db.js";
-import { type Ctx, fail, audit } from "../context.js";
+import { atrestOf, type Ctx, fail, audit } from "../context.js";
+import { PURPOSE } from "../crypto/atrest.js";
 import { noteReturnHost } from "../geo/hook.js";
 import { PLANS, CREDIT_PACKS, canHold, freePlanFor, getMeter, getPlan, type OrgKind, type Plan, type ProductId, PRODUCTS } from "../catalog.js";
 
@@ -15,7 +16,9 @@ const hashKey = (k: string) => createHash("sha256").update(k).digest("hex");
 export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kind: OrgKind; referralCode?: string }) {
   return ctx.db.tx(async (db) => {
     const id = newId("org");
-    await db.query("insert into orgs (id, name, email, kind) values ($1,$2,$3,$4)", [id, a.name, a.email ?? null, a.kind]);
+    // Email is personal data: sealed with inf512-v1 at rest (bound to the org id).
+    await db.query("insert into orgs (id, name, email, kind) values ($1,$2,$3,$4)",
+      [id, a.name, await atrestOf(ctx).sealText(PURPOSE.orgEmail, id, a.email ?? null), a.kind]);
     if (a.referralCode) {
       // Codes are stored uppercase (createReferralCode), so match case-insensitively.
       const [code] = await db.query("select code, owner_org_id from referral_codes where code=$1", [a.referralCode.trim().toUpperCase()]);
@@ -49,7 +52,8 @@ export async function orgForCid(ctx: Ctx, claims: { sub: string; email?: string;
       if (again) return again;
       const id = newId("org");
       await db.query("insert into orgs (id, name, email, kind) values ($1,$2,$3,'individual')",
-        [id, (claims.name || claims.email || "Cumulus ID user").slice(0, 200), claims.email ?? null]);
+        [id, (claims.name || claims.email || "Cumulus ID user").slice(0, 200),
+          await atrestOf(ctx).sealText(PURPOSE.orgEmail, id, claims.email ?? null)]);
       await db.query("insert into cid_links (subject, org_id) values ($1,$2)", [claims.sub, id]);
       await audit(db, id, "system", "org.created", { kind: "individual", via: "cumulus_id" });
       return (await find(db))!;
@@ -111,10 +115,23 @@ export async function getOrg(db: Db, id: string): Promise<Org> {
   return o ?? fail(404, "org_not_found", "Organisation not found");
 }
 
+/**
+ * The org row with its inf512-sealed fields opened (email). Use wherever the
+ * email value itself is consumed (Stripe customer, payout onboarding); plain
+ * `getOrg` rows may still carry the sealed form when no master key round-trips.
+ */
+export async function openOrg(ctx: Ctx, row: Org): Promise<Org> {
+  if (typeof row.email === "string" && row.email.startsWith("inf5:"))
+    row.email = await atrestOf(ctx).openText(PURPOSE.orgEmail, row.id, row.email);
+  return row;
+}
+
 /** `db` must be the transaction handle when the caller already holds one. */
 async function customerId(ctx: Ctx, org: Org, db: Db = ctx.db) {
   if (org.provider_customer_id) return org.provider_customer_id;
-  const cid = await ctx.pay.ensureCustomer({ id: org.id, name: org.name, email: org.email });
+  // The sealed form must never reach the payment provider: open it first.
+  const email = await atrestOf(ctx).openText(PURPOSE.orgEmail, org.id, org.email);
+  const cid = await ctx.pay.ensureCustomer({ id: org.id, name: org.name, email });
   await db.query("update orgs set provider_customer_id=$2 where id=$1", [org.id, cid]);
   org.provider_customer_id = cid;
   return cid;

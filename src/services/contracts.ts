@@ -5,7 +5,8 @@
  */
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify, type KeyObject } from "node:crypto";
 import { newId, type Db } from "../db.js";
-import { type Ctx, fail, audit } from "../context.js";
+import { atrestOf, type Ctx, fail, audit } from "../context.js";
+import { PURPOSE } from "../crypto/atrest.js";
 import { ensureCustomerId, getOrg, type Org } from "./billing.js";
 import { creditEarnings } from "./marketplace.js";
 
@@ -101,8 +102,13 @@ export async function issueLicence(ctx: Ctx, a: { orgId: string; product: string
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const sig = sign(null, Buffer.from(body), signingKey(ctx)).toString("base64url");
   const token = `${body}.${sig}`;
+  // The signed licence token and the device fingerprint are credentials:
+  // inf512-sealed at rest, each bound to the licence id.
+  const atrest = atrestOf(ctx);
   await ctx.db.query(`insert into licence_keys (id, org_id, product, edition, seats, device_fingerprint, expires_at, token)
-    values ($1,$2,$3,$4,$5,$6,$7,$8)`, [id, a.orgId, a.product, a.edition, a.seats, a.deviceFingerprint ?? null, expiresAt, token]);
+    values ($1,$2,$3,$4,$5,$6,$7,$8)`, [id, a.orgId, a.product, a.edition, a.seats,
+      await atrest.sealText(PURPOSE.licenceDevice, id, a.deviceFingerprint ?? null),
+      expiresAt, await atrest.sealText(PURPOSE.licenceToken, id, token)]);
   return { licenceId: id, token, expiresAt };
 }
 
