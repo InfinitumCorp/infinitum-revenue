@@ -1,5 +1,5 @@
 /** Orgs, API keys, subscriptions, entitlements, metered usage and prepaid credits. */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { newId, type Db } from "../db.js";
 import { atrestOf, type Ctx, fail, audit } from "../context.js";
 import { PURPOSE } from "../crypto/atrest.js";
@@ -13,8 +13,22 @@ export interface Org {
 
 const hashKey = (k: string) => createHash("sha256").update(k).digest("hex");
 
-export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kind: OrgKind; referralCode?: string }) {
+/** Most orgs one client IP may create through public signup in 24 hours. */
+export const MAX_SIGNUPS_PER_IP_PER_DAY = 10;
+
+/** Keyed hash so the stored value cannot be reversed to an address by brute force without the key. */
+const signupIpHash = (ctx: Ctx, ip: string) =>
+  createHmac("sha256", ctx.config.adminApiKey || "infinitum-signup-dev").update(`signup:${ip}`).digest("hex").slice(0, 32);
+
+export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kind: OrgKind; referralCode?: string; ip?: string }) {
   return ctx.db.tx(async (db) => {
+    const ipHash = a.ip ? signupIpHash(ctx, a.ip) : null;
+    if (ipHash) {
+      const [r] = await db.query<{ n: string }>(
+        "select count(*)::text as n from signup_ips where ip_hash = $1 and created_at > now() - interval '24 hours'", [ipHash]);
+      if (Number(r?.n ?? 0) >= MAX_SIGNUPS_PER_IP_PER_DAY)
+        fail(429, "too_many_signups", "Too many accounts created from this connection today. Try again tomorrow.");
+    }
     const id = newId("org");
     // Email is personal data: sealed with inf512-v1 at rest (bound to the org id).
     await db.query("insert into orgs (id, name, email, kind) values ($1,$2,$3,$4)",
@@ -26,6 +40,7 @@ export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kin
     }
     const apiKey = `ik_${randomBytes(24).toString("base64url")}`;
     await db.query("insert into api_keys (id, org_id, key_hash, role) values ($1,$2,$3,'admin')", [newId("key"), id, hashKey(apiKey)]);
+    if (ipHash) await db.query("insert into signup_ips (org_id, ip_hash) values ($1,$2)", [id, ipHash]);
     await audit(db, id, "system", "org.created", { kind: a.kind });
     return { orgId: id, apiKey };
   });

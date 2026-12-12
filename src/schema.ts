@@ -287,3 +287,17 @@ create table if not exists cid_links (
   created_at timestamptz not null default now()
 );
 `;
+
+/**
+ * Public signup throttle (13 Dec 2026). One row per org created through POST /v1/signup
+ * with a known client IP. Only a keyed hash of the IP is stored, never the address,
+ * and only for rate limiting. Its own migration so the applied ones stay untouched.
+ */
+export const SIGNUP_SCHEMA_SQL = String.raw`
+create table if not exists signup_ips (
+  org_id text primary key references orgs(id),
+  ip_hash text not null,                        -- HMAC of client IP, for rate limiting only
+  created_at timestamptz not null default now()
+);
+create index if not exists signup_ips_ip_idx on signup_ips(ip_hash, created_at);
+`;
