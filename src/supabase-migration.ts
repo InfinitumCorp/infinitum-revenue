@@ -1,10 +1,11 @@
 import { DB_SCHEMA } from "./db.js";
-import { CID_SCHEMA_SQL, DROP_SCHEMA_SQL, ORDER_BALANCE_SCHEMA_SQL, SCHEMA_SQL } from "./schema.js";
+import { CID_SCHEMA_SQL, DROP_SCHEMA_SQL, ORDER_BALANCE_SCHEMA_SQL, SCHEMA_SQL, SIGNUP_SCHEMA_SQL } from "./schema.js";
 
 export const SUPABASE_MIGRATION_FILE = "supabase/migrations/20261107202600_infinitum_revenue.sql";
 export const DROP_MIGRATION_FILE = "supabase/migrations/20261108200000_genesis_drop.sql";
 export const CID_MIGRATION_FILE = "supabase/migrations/20261112120000_cumulus_id_links.sql";
 export const ORDER_BALANCE_MIGRATION_FILE = "supabase/migrations/20261205090000_order_balance_invoice.sql";
+export const SIGNUP_MIGRATION_FILE = "supabase/migrations/20261213010000_signup_ip_throttle.sql";
 
 /**
  * Every Supabase migration for this product, in apply order. Each is generated
@@ -17,6 +18,7 @@ export function supabaseMigrations(): { file: string; sql: string }[] {
     { file: DROP_MIGRATION_FILE, sql: wrap(DROP_SCHEMA_SQL, "Genesis Drop early-viewer registrations (Solana).") },
     { file: CID_MIGRATION_FILE, sql: wrap(CID_SCHEMA_SQL, "Cumulus ID subject to billing org links.") },
     { file: ORDER_BALANCE_MIGRATION_FILE, sql: wrap(ORDER_BALANCE_SCHEMA_SQL, "Order balance invoice id (prevents double invoicing).") },
+    { file: SIGNUP_MIGRATION_FILE, sql: wrap(SIGNUP_SCHEMA_SQL, "Public signup per-IP throttle (hashed IPs only).") },
   ];
 }
 

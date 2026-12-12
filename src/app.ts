@@ -128,13 +128,15 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     const raw = await c.req.json().catch(() => ({}));
     const b = z.object({ name: z.string().min(1).max(200), email: z.email().optional(), kind: kind.default("business"),
       referralCode: z.string().max(32).optional() }).parse(raw);
+    const ip = clientIp(c.req.header("cf-connecting-ip"), c.req.header("x-forwarded-for"));
     const verdict = await verifyRecaptcha({
       secret: ctx.config.recaptchaSecretKey,
       token: recaptchaToken(c.req.header("x-recaptcha-token"), raw),
-      remoteIp: clientIp(c.req.header("cf-connecting-ip"), c.req.header("x-forwarded-for")),
+      remoteIp: ip,
     });
     if (!verdict.ok) fail(verdict.status, verdict.code, verdict.message);
-    return c.json(await billing.createOrg(ctx, b), 201);
+    // Per-IP throttle (MAX_SIGNUPS_PER_IP_PER_DAY); 429 too_many_signups when exceeded.
+    return c.json(await billing.createOrg(ctx, { ...b, ip }), 201);
   });
 
   app.post("/v1/webhooks/payments", async (c) => {
