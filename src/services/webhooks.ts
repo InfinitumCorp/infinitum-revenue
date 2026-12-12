@@ -20,7 +20,7 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
         await recordPayment(db, e);
         if (e.purpose === "credits") await applyCreditTopup(db, e.orgId, e.ref, e.sessionId);
         else if (e.purpose === "order") await markOrderCheckoutPaid(db, e.ref);
-        else if (e.purpose === "licence") await activateLicence(db, e.ref);
+        else if (e.purpose === "licence") await activateLicence(db, ctx.pay, e.ref);
         else if (e.purpose === "mission") await fundMission(db, e.ref);
         break;
       case "invoice.paid": {
