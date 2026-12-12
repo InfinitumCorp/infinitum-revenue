@@ -5,6 +5,7 @@ import { migrate, pgliteDb, type Db } from "../src/db.js";
 import { FakePayments, type PaymentEvent } from "../src/payments.js";
 import type { Ctx } from "../src/context.js";
 import { flushUnreportedUsage } from "../src/services/billing.js";
+import { withdrawConsent } from "../src/services/marketplace.js";
 
 const ADMIN = "a".repeat(40);
 let db: Db, pay: FakePayments, ctx: Ctx, app: ReturnType<typeof createApp>, evt = 0;
@@ -344,6 +345,30 @@ describe("refunds and disputes", () => {
     expect(e.availableCents + e.pendingCents).toBe(0); // the held 7,000 is cancelled out by the reversal
     const report = await call("GET", "/v1/admin/reports/revenue", ADMIN);
     expect(report.body.marketplace.gmv).toBe(0);
+  });
+
+  it("refuses and fully refunds a licence paid after consent was withdrawn, without crediting the contributor", async () => {
+    const seller = await signup("S2", "individual");
+    const buyer = await signup("B2");
+    await call("POST", "/v1/consents", seller.apiKey, { product: "hrvst" });
+    const a = await call("POST", "/v1/marketplace/assets", seller.apiKey, { product: "hrvst", title: "t", permittedUses: ["research"], priceCents: 10000, contentHash: "sha256:" + "c".repeat(64) });
+    const lic = await call("POST", `/v1/marketplace/assets/${a.body.id}/licence`, buyer.apiKey, { use: "research" });
+    await withdrawConsent(db, { id: seller.orgId } as any, "hrvst");
+    await webhook({ kind: "checkout.completed", sessionId: "cs", paymentIntentId: "pi_w", purpose: "licence", ref: lic.body.licenceId, orgId: buyer.orgId, amountCents: 10000 } as any);
+
+    const [row] = await db.query("select status from asset_licences where id=$1", [lic.body.licenceId]);
+    expect(row.status).toBe("refunded");
+    const refunds = pay.calls.filter((c) => c.op === "refund");
+    expect(refunds).toHaveLength(1);
+    expect(refunds[0].args).toMatchObject({ paymentIntentId: "pi_w", amountCents: 10000, idempotencyKey: `licence_unavailable_${lic.body.licenceId}` });
+    let e = (await call("GET", "/v1/earnings", seller.apiKey)).body;
+    expect(e.availableCents + e.pendingCents).toBe(0);
+
+    // The provider then reports the refund: nothing was credited, so nothing is reversed.
+    const r = await webhook({ kind: "charge.refunded", paymentIntentId: "pi_w", amountCents: 10000 } as any);
+    expect(r.refund).toMatchObject({ applied: true, contributorReversedCents: 0, full: true });
+    e = (await call("GET", "/v1/earnings", seller.apiKey)).body;
+    expect(e.availableCents + e.pendingCents).toBe(0);
   });
 
   it("claws back credits pro rata on a partial refund, blocking paid usage when negative", async () => {

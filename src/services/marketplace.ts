@@ -14,6 +14,7 @@ import { PURPOSE as ATREST_PURPOSE } from "../crypto/atrest.js";
 import { getMarketplace, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
 import { ensureCustomerId, type Org } from "./billing.js";
 import { paymentFor } from "./refunds.js";
+import type { PaymentProvider } from "../payments.js";
 
 const PURPOSE = "data_licensing";
 
@@ -93,12 +94,29 @@ export async function buyLicence(ctx: Ctx, buyer: Org, assetId: string, permitte
   return { licenceId: id, checkoutUrl: session.url, grossCents: gross };
 }
 
-export async function activateLicence(db: Db, licenceId: string) {
-  const [l] = await db.query(`update asset_licences set status='active' where id=$1 and status='pending_payment'
-    returning *, (select contributor_org_id from data_assets where id=asset_id) as contributor, (select product from data_assets where id=asset_id) as product`, [licenceId]);
-  if (!l) return;
-  const hold = getMarketplace(l.product)!.holdDays;
-  await credit(db, l.contributor, Number(l.contributor_cents), "licence", l.id, hold);
+/**
+ * Activates a paid licence. If the asset stopped being live between checkout and payment (consent
+ * withdrawn, delisted or expired) the licence is refused: the buyer is refunded in full, the
+ * contributor is not credited, and the licence ends as 'refunded'. Must run inside the webhook tx.
+ */
+export async function activateLicence(db: Db, pay: Pick<PaymentProvider, "refund">, licenceId: string) {
+  const [l] = await db.query("select * from asset_licences where id=$1 and status='pending_payment' for update", [licenceId]);
+  if (!l) return { status: "ignored" as const };
+  const [asset] = await db.query(`select a.contributor_org_id, a.product from data_assets a where a.id=$1 and ${LIVE_ASSET} for update of a`, [l.asset_id]);
+  if (!asset) {
+    await db.query("update asset_licences set status='refunded' where id=$1", [l.id]);
+    const payment = await paymentFor(db, "licence", l.id);
+    // refundId is null only when the original payment cannot be matched; the refund then has to be issued manually.
+    const refundId = payment
+      ? (await pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: Number(payment.amount_cents), idempotencyKey: `licence_unavailable_${l.id}` })).id
+      : null;
+    await audit(db, l.buyer_org_id, "payments", "licence.refused", { licenceId: l.id, assetId: l.asset_id, reason: "asset_unavailable", refundId });
+    return { status: "refused" as const, refundId };
+  }
+  await db.query("update asset_licences set status='active' where id=$1", [l.id]);
+  const hold = getMarketplace(asset.product)!.holdDays;
+  await credit(db, asset.contributor_org_id, Number(l.contributor_cents), "licence", l.id, hold);
+  return { status: "active" as const };
 }
 
 // ------------------------------------------------------------- missions (buyer-funded bounties)
