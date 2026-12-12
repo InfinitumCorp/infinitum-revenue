@@ -58,15 +58,27 @@ export async function postgresDb(url: string, opts: { perRequest?: boolean } = {
 }
 
 /** Local / tests: embedded Postgres in WASM, no install required. Pass a directory to persist. */
+const openPglites = new Set<{ close(): Promise<void> }>();
+
+/** Close every embedded database still open. Tests call this after each test: each PGlite is a WASM
+ *  Postgres of ~100 MB that is never freed until closed, so a file that boots one per test otherwise
+ *  grows until the OS kills the worker (SIGKILL). */
+export async function closeAllPglite(): Promise<void> {
+  const open = [...openPglites];
+  openPglites.clear();
+  await Promise.allSettled(open.map((pg) => pg.close()));
+}
+
 export async function pgliteDb(dataDir?: string): Promise<Db> {
   const { PGlite } = await import("@electric-sql/pglite");
   const pg = new PGlite(dataDir);
+  openPglites.add(pg);
   const wrap = (s: any, inTx: boolean): Db => ({
     query: async (q, p = []) => (await s.query(q, p)).rows,
     tx: (fn) => (inTx ? fn(wrap(s, true)) : pg.transaction((t: any) => fn(wrap(t, true)))),
     exec: async (q) => { await s.exec(q); },
   });
-  return wrap(pg, false);
+  return { ...wrap(pg, false), close: async () => { openPglites.delete(pg); await pg.close(); } };
 }
 
 export function newId(prefix: string) {
