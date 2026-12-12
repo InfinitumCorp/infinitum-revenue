@@ -1,5 +1,6 @@
 import { Hono, type Context, type Next } from "hono";
 import { cors } from "hono/cors";
+import { bodyLimit } from "hono/body-limit";
 import { timingSafeEqual } from "node:crypto";
 import { z, ZodError } from "zod";
 import { AppError, fail, type Ctx } from "./context.js";
@@ -19,6 +20,9 @@ import { looksLikeJwt } from "./cid.js";
 
 type Env = { Variables: { org: billing.Org } };
 
+/** Largest request body any route accepts (JSON APIs and the payment webhook). Larger bodies get 413. */
+export const MAX_BODY_BYTES = 1024 * 1024;
+
 const kind = z.enum(["individual", "business", "government", "military"]);
 const product = z.enum(PRODUCTS);
 
@@ -34,6 +38,12 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
     console.error(err);
     return c.json({ error: { code: "internal", message: "Internal error" } }, 500);
   });
+
+  // DoS hardening: refuse oversized bodies before any handler buffers or parses them.
+  app.use("*", bodyLimit({
+    maxSize: MAX_BODY_BYTES,
+    onError: (c) => c.json({ error: { code: "payload_too_large", message: `Request body exceeds ${MAX_BODY_BYTES} bytes` } }, 413),
+  }));
 
   const body = async <T extends z.ZodTypeAny>(c: Context, schema: T): Promise<z.infer<T>> =>
     schema.parse(await c.req.json().catch(() => ({})));
