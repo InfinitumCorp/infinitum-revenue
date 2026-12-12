@@ -69,10 +69,12 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
     await next();
   };
 
-  const isAdminKey = (k: string) => {
-    const a = Buffer.from(k), b = Buffer.from(ctx.config.adminApiKey);
+  /** Constant-time comparison; an unset or empty expected secret never matches. */
+  const secretMatches = (k: string, secret: string | undefined) => {
+    const a = Buffer.from(k), b = Buffer.from(secret ?? "");
     return a.length === b.length && b.length > 0 && timingSafeEqual(a, b);
   };
+  const isAdminKey = (k: string) => secretMatches(k, ctx.config.adminApiKey);
   const requireAdmin = async (c: Context, next: Next) => {
     if (!isAdminKey(bearer(c))) fail(401, "unauthorized", "Admin key required");
     await next();
@@ -314,7 +316,7 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   // Manual / external trigger with `Authorization: Bearer $CRON_SECRET`. On
   // Cloudflare the Worker's cron trigger calls the same flush directly.
   app.get("/cron/flush-usage", async (c) => {
-    if (!process.env.CRON_SECRET || bearer(c) !== process.env.CRON_SECRET) fail(401, "unauthorized", "Cron secret required");
+    if (!secretMatches(bearer(c), process.env.CRON_SECRET)) fail(401, "unauthorized", "Cron secret required");
     return c.json(await billing.flushUnreportedUsage(ctx));
   });
 
