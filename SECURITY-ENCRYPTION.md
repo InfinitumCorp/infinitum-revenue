@@ -20,7 +20,8 @@ cannot be replayed onto another record.
 | Order shipping address | `orders.shipping` (jsonb) | `order_shipping` / order id | write: `createOrder`; open: `GET /v1/orders` |
 | Licence token | `licence_keys.token` | `licence_token` / licence id | write: `issueLicence` (never read back by app code) |
 | Device fingerprint | `licence_keys.device_fingerprint` | `licence_device` / licence id | write: `issueLicence` |
-| Payout wallet address | `payout_accounts.wallet_address` | `payout_wallet` / org id | write: `setupPayoutAccount`; open: settlement hand-off in `requestPayout` |
+| Payout wallet address | `payout_accounts.wallet_address` | `payout_wallet` / org id | write: `setupPayoutAccount`; open: `GET /v1/admin/payouts/pending` (response only, never written back) |
+| Payout destination snapshot | `payouts.destination` | `payout_wallet` / org id | write: `requestPayout` (copy of the envelope above); open: `GET /v1/admin/payouts/pending` |
 
 The WebCrypto GCM path (`third_party/inf512-v1/src/web.ts`) is used everywhere, producing envelopes
 byte-identical to the Node path; this server runs on both Node and Cloudflare Workers with one code

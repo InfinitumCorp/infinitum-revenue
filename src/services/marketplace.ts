@@ -94,12 +94,21 @@ export async function buyLicence(ctx: Ctx, buyer: Org, assetId: string, permitte
   return { licenceId: id, checkoutUrl: session.url, grossCents: gross };
 }
 
+/** Refunds what is still held of a payment. Null when there is no matched payment or nothing is left
+ *  (the provider rejects refunding returned money again, which would fail the webhook on every retry). */
+async function refundRemainder(pay: Pick<PaymentProvider, "refund">, payment: Record<string, any> | null,
+  alreadyReturnedCents: number, idempotencyKey: string) {
+  const amountCents = payment ? Number(payment.amount_cents) - alreadyReturnedCents : 0;
+  if (amountCents <= 0) return null;
+  return (await pay.refund({ paymentIntentId: payment!.payment_intent_id, amountCents, idempotencyKey })).id;
+}
+
 /**
  * Activates a paid licence. If the asset stopped being live between checkout and payment (consent
  * withdrawn, delisted or expired) the licence is refused: the buyer is refunded in full, the
  * contributor is not credited, and the licence ends as 'refunded'. Must run inside the webhook tx.
  */
-export async function activateLicence(db: Db, pay: Pick<PaymentProvider, "refund">, licenceId: string) {
+export async function activateLicence(db: Db, pay: Pick<PaymentProvider, "refund">, licenceId: string, alreadyReturnedCents = 0) {
   const [l] = await db.query("select * from asset_licences where id=$1 and status='pending_payment' for update", [licenceId]);
   if (!l) return { status: "ignored" as const };
   const [asset] = await db.query(`select a.contributor_org_id, a.product from data_assets a where a.id=$1 and ${LIVE_ASSET} for update of a`, [l.asset_id]);
@@ -107,9 +116,7 @@ export async function activateLicence(db: Db, pay: Pick<PaymentProvider, "refund
     await db.query("update asset_licences set status='refunded' where id=$1", [l.id]);
     const payment = await paymentFor(db, "licence", l.id);
     // refundId is null only when the original payment cannot be matched; the refund then has to be issued manually.
-    const refundId = payment
-      ? (await pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: Number(payment.amount_cents), idempotencyKey: `licence_unavailable_${l.id}` })).id
-      : null;
+    const refundId = await refundRemainder(pay, payment, alreadyReturnedCents, `licence_unavailable_${l.id}`);
     await audit(db, l.buyer_org_id, "payments", "licence.refused", { licenceId: l.id, assetId: l.asset_id, reason: "asset_unavailable", refundId });
     return { status: "refused" as const, refundId };
   }
@@ -148,7 +155,7 @@ export async function createMission(ctx: Ctx, buyer: Org, a: {
  * Opens a paid mission. A buyer can cancel while the Checkout session is still payable; a payment that
  * arrives after that is refunded in full. Must run inside the webhook tx, after the payment is recorded.
  */
-export async function fundMission(db: Db, pay: Pick<PaymentProvider, "refund">, missionId: string) {
+export async function fundMission(db: Db, pay: Pick<PaymentProvider, "refund">, missionId: string, alreadyReturnedCents = 0) {
   // Row lock so this cannot interleave with cancelMission.
   const [m] = await db.query("select * from missions where id=$1 for update", [missionId]);
   if (m?.status === "pending_funding") {
@@ -158,9 +165,7 @@ export async function fundMission(db: Db, pay: Pick<PaymentProvider, "refund">, 
   if (m?.status !== "cancelled") return { status: "ignored" as const };
   const payment = await paymentFor(db, "mission", m.id);
   // refundId is null only when the original payment cannot be matched; the refund then has to be issued manually.
-  const refundId = payment
-    ? (await pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: Number(payment.amount_cents), idempotencyKey: `mission_unfunded_${m.id}` })).id
-    : null;
+  const refundId = await refundRemainder(pay, payment, alreadyReturnedCents, `mission_unfunded_${m.id}`);
   await audit(db, m.buyer_org_id, "payments", "mission.refused", { missionId: m.id, reason: "cancelled_before_payment", refundId });
   return { status: "refused" as const, refundId };
 }
@@ -289,18 +294,16 @@ export async function requestPayout(ctx: Ctx, org: Org) {
     if (availableCents < PAYOUT_MINIMUM_CENTS) fail(400, "below_minimum", `Minimum payout is $${PAYOUT_MINIMUM_CENTS / 100}`);
     const id = newId("pay");
     await db.query("insert into payouts (id, org_id, amount_cents, method, status) values ($1,$2,$3,$4,'pending')", [id, org.id, availableCents, acct.method]);
+    // Token payouts keep the wallet they were requested for. It is copied as stored, so it stays sealed.
+    // Written separately so bank payouts don't depend on the payout_destination migration.
+    if (acct.method === "token")
+      await db.query("update payouts set destination=$2, network=$3 where id=$1", [id, acct.wallet_address, acct.network]);
     await db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'payout',$4)", [newId("ern"), org.id, -availableCents, id]);
     return { id, amountCents: availableCents };
   });
 
-  if (acct.method === "token") {
-    // The on-chain settlement worker (USDC/product token via FIRM Wallet) reads the
-    // wallet address from this row; open the inf512 envelope for it. Stays 'pending' until it confirms.
-    if (typeof acct.wallet_address === "string" && acct.wallet_address.startsWith("inf5:"))
-      await ctx.db.query("update payout_accounts set wallet_address=$2 where org_id=$1",
-        [org.id, await atrestOf(ctx).openText(ATREST_PURPOSE.payoutWallet, org.id, acct.wallet_address)]);
-    return { ...payout, status: "pending" };
-  }
+  // Token payouts stay 'pending' until the operator settles them (listPendingTokenPayouts below).
+  if (acct.method === "token") return { ...payout, status: "pending" };
   let sentId: string | undefined;
   try {
     const t = await ctx.pay.transfer({ destination: acct.provider_account_id, amountCents: payout.amountCents, idempotencyKey: payout.id });
@@ -317,4 +320,50 @@ export async function requestPayout(ctx: Ctx, org: Org) {
     await ctx.db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)", [newId("ern"), org.id, payout.amountCents, payout.id]);
     throw err;
   }
+}
+
+// ------------------------------------------------------------- token payout settlement (operator)
+
+/**
+ * Token payouts waiting to be sent on chain, oldest first. The wallet address is
+ * opened for this response only; the stored copy stays sealed.
+ */
+export async function listPendingTokenPayouts(ctx: Ctx) {
+  const rows = await ctx.db.query(`select id, org_id, amount_cents, destination, network, created_at from payouts
+    where method='token' and status='pending' order by created_at, id limit 100`);
+  return Promise.all(rows.map(async (r) => ({
+    id: r.id, orgId: r.org_id, amountCents: Number(r.amount_cents), network: r.network, createdAt: r.created_at,
+    walletAddress: await atrestOf(ctx).openText(ATREST_PURPOSE.payoutWallet, r.org_id, r.destination),
+  })));
+}
+
+/** Records the on-chain transaction of a pending token payout. Repeating the same txRef is a no-op. */
+export async function markTokenPayoutSent(db: Db, payoutId: string, txRef: string) {
+  return db.tx(async (tx) => {
+    const p = await lockTokenPayout(tx, payoutId);
+    if (p.status === "sent" && p.provider_ref === txRef) return { id: p.id, status: "sent" };
+    if (p.status !== "pending") fail(409, "bad_state", `Payout is already ${p.status}`);
+    await tx.query("update payouts set status='sent', provider_ref=$2 where id=$1", [p.id, txRef]);
+    await audit(tx, p.org_id, "admin", "payout.sent", { payoutId: p.id, txRef });
+    return { id: p.id, status: "sent" };
+  });
+}
+
+/** For a token payout that was not and will not be sent: returns the amount to the contributor's earnings. */
+export async function markTokenPayoutFailed(db: Db, payoutId: string, reason: string) {
+  return db.tx(async (tx) => {
+    const p = await lockTokenPayout(tx, payoutId);
+    if (p.status !== "pending") fail(409, "bad_state", `Payout is already ${p.status}`);
+    await tx.query("update payouts set status='failed' where id=$1", [p.id]);
+    await tx.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)",
+      [newId("ern"), p.org_id, p.amount_cents, p.id]);
+    await audit(tx, p.org_id, "admin", "payout.failed", { payoutId: p.id, reason });
+    return { id: p.id, status: "failed" };
+  });
+}
+
+/** Bank payouts are settled by the transfer call itself, never by hand. */
+async function lockTokenPayout(tx: Db, payoutId: string) {
+  const [p] = await tx.query("select * from payouts where id=$1 and method='token' for update", [payoutId]);
+  return p ?? fail(404, "payout_not_found", "Token payout not found");
 }

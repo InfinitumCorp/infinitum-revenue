@@ -136,3 +136,66 @@ describe("mission payments and refunds", () => {
     expect(await db.query("select id from audit_log where action='refund.unmatched'")).toHaveLength(1);
   });
 });
+
+describe("refunds delivered before the checkout event", () => {
+  const event = (body: Record<string, unknown>) => call("POST", "/v1/webhooks/payments", undefined, body);
+  const refund = (eventId: string, amountCents: number) =>
+    event({ eventId, kind: "charge.refunded", paymentIntentId: "pi_early", amountCents });
+  const dispute = (eventId: string, amountCents: number) =>
+    event({ eventId, kind: "dispute.lost", paymentIntentId: "pi_early", amountCents });
+  const completed = (purpose: string, ref: string, orgId: string, amountCents: number) =>
+    event({ eventId: "evt_done", kind: "checkout.completed", sessionId: "cs_early", paymentIntentId: "pi_early",
+      purpose, ref, orgId, amountCents });
+  const payment = async () => (await db.query("select refunded_cents from payments where payment_intent_id='pi_early'"))[0]!;
+
+  async function mission() {
+    const buyer = await signup("City", "government");
+    const m = await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "Ramps", brief: "Photograph ramps",
+      permittedUse: "accessibility_mapping", rewardCents: 1500, slots: 1 });
+    return { buyer, missionId: m.body.missionId as string };
+  }
+
+  it("does not leave a mission open when its payment was already refunded", async () => {
+    const { buyer, missionId } = await mission();
+    await refund("evt_r", 1800);
+    await completed("mission", missionId, buyer.orgId, 1800);
+    expect(await missionStatus(missionId)).toBe("cancelled");
+    expect(Number((await payment()).refunded_cents)).toBe(1800);
+    expect(refundCalls()).toHaveLength(0);
+  });
+
+  it("does not refund a cancelled mission twice when the money was already returned", async () => {
+    const { buyer, missionId } = await mission();
+    await call("POST", `/v1/missions/${missionId}/cancel`, buyer.apiKey);
+    await refund("evt_r", 1800);
+    expect((await completed("mission", missionId, buyer.orgId, 1800)).status).toBe(200);
+    expect(refundCalls()).toHaveLength(0);
+  });
+
+  it("refunds only the remainder of a cancelled mission after an early partial refund", async () => {
+    const { buyer, missionId } = await mission();
+    await call("POST", `/v1/missions/${missionId}/cancel`, buyer.apiKey);
+    await refund("evt_r", 300);
+    await completed("mission", missionId, buyer.orgId, 1800);
+    expect(refundCalls().map((c) => c.args.amountCents)).toEqual([1500]);
+  });
+
+  it("adds lost disputes to the highest cumulative refund, not to each refund event", async () => {
+    const { buyer, missionId } = await mission();
+    await refund("evt_r1", 100);
+    await refund("evt_r2", 400);
+    await dispute("evt_d1", 200);
+    await dispute("evt_d2", 50);
+    await completed("mission", missionId, buyer.orgId, 1800);
+    expect(Number((await payment()).refunded_cents)).toBe(650);
+    expect(await missionStatus(missionId)).toBe("open");
+  });
+
+  it("claws back credits that were refunded before they were granted", async () => {
+    const buyer = await signup("City", "government");
+    await refund("evt_r", 2500);
+    await completed("credits", "credits_25", buyer.orgId, 2500);
+    const [bal] = await db.query("select count(*) as entries, coalesce(sum(delta_cents),0) as cents from credit_ledger where org_id=$1", [buyer.orgId]);
+    expect([Number(bal!.entries), Number(bal!.cents)]).toEqual([2, 0]);
+  });
+});

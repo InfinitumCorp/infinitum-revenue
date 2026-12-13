@@ -39,6 +39,17 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
     return c.json({ error: { code: "internal", message: "Internal error" } }, 500);
   });
 
+  // Baseline response headers, errors included. API answers can carry API keys, checkout links and
+  // wallet addresses, so nothing under /v1 may be cached except the public catalogue.
+  app.use("*", async (c, next) => {
+    await next();
+    c.header("x-content-type-options", "nosniff");
+    c.header("x-frame-options", "DENY");
+    c.header("referrer-policy", "no-referrer");
+    c.header("strict-transport-security", "max-age=31536000");
+    if (c.req.path.startsWith("/v1/") && c.req.path !== "/v1/catalog") c.header("cache-control", "no-store");
+  });
+
   // DoS hardening: refuse oversized bodies before any handler buffers or parses them.
   app.use("*", bodyLimit({
     maxSize: MAX_BODY_BYTES,
@@ -205,6 +216,19 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json(await contracts.issueLicence(ctx, b), 201);
   });
   admin.delete("/licences/:id", async (c) => c.json({ revoked: (await contracts.revokeLicence(db, c.req.param("id"))).length === 1 }));
+
+  admin.get("/payouts/pending", async (c) => {
+    c.header("cache-control", "no-store"); // carries wallet addresses
+    return c.json(await market.listPendingTokenPayouts(ctx));
+  });
+  admin.post("/payouts/:id/sent", async (c) => {
+    const b = await body(c, z.object({ txRef: z.string().trim().min(1).max(200) }));
+    return c.json(await market.markTokenPayoutSent(db, c.req.param("id"), b.txRef));
+  });
+  admin.post("/payouts/:id/failed", async (c) => {
+    const b = await body(c, z.object({ reason: z.string().trim().min(1).max(500) }));
+    return c.json(await market.markTokenPayoutFailed(db, c.req.param("id"), b.reason));
+  });
 
   admin.post("/usage/flush", async (c) => c.json(await billing.flushUnreportedUsage(ctx)));
   admin.get("/reports/revenue", async (c) => c.json(await revenueReport(db)));

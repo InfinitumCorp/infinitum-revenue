@@ -310,21 +310,30 @@ export async function creditBalance(db: Db, orgId: string) {
  *   overage   → billed on the next invoice (paid plans with overage)
  *   credits   → drawn from prepaid credits
  * Otherwise rejects with 402 so the product can prompt an upgrade.
- * Idempotent on (org, idempotencyKey).
+ * Idempotent on (org, idempotencyKey): a retry with the same meter and quantity
+ * replays the first event; the same key with anything else is refused with 409.
  */
 export async function recordUsage(ctx: Ctx, org: Org, a: { meter: string; quantity: number; idempotencyKey: string }) {
   const meter = getMeter(a.meter) ?? fail(404, "meter_not_found", `Unknown meter ${a.meter}`);
   if (!(a.quantity > 0)) fail(400, "bad_quantity", "quantity must be positive");
 
+  // A replay must describe the same usage. Answering 200 to a different meter or
+  // quantity would tell the caller it was recorded when nothing was.
+  const replayOf = (event: any) => {
+    if (event.meter !== meter.id || Number(event.quantity) !== a.quantity)
+      fail(409, "idempotency_key_reused", "idempotencyKey was already used for a different meter or quantity");
+    return { event, replay: true, overageQty: 0 };
+  };
+
   const result = await ctx.db.tx(async (db) => {
     const [dupe] = await db.query("select * from usage_events where org_id=$1 and idempotency_key=$2", [org.id, a.idempotencyKey]);
-    if (dupe) return { event: dupe, replay: true, overageQty: 0 };
+    if (dupe) return replayOf(dupe);
     await db.query("select pg_advisory_xact_lock(hashtext($1))", [`${org.id}:${meter.id}`]);
     // The first check ran before the lock: another request with the same key may
     // have committed while we waited. Re-read so it becomes a replay, not a
     // unique violation from the insert below (two pooled Postgres connections).
     const [raced] = await db.query("select * from usage_events where org_id=$1 and idempotency_key=$2", [org.id, a.idempotencyKey]);
-    if (raced) return { event: raced, replay: true, overageQty: 0 };
+    if (raced) return replayOf(raced);
 
     const { plan, sub } = await effectivePlan(db, org.id, meter.product);
     const { start, end } = periodFor(sub);
@@ -342,6 +351,10 @@ export async function recordUsage(ctx: Ctx, org: Org, a: { meter: string; quanti
         billedAs = "overage";
       } else {
         const charge = Math.ceil(cost);
+        // Credits are shared by every meter, but the lock above is per meter: without an
+        // org-wide one, concurrent calls on two meters both read the same balance and
+        // spend it twice. Always taken after the meter lock, so the two can't deadlock.
+        await db.query("select pg_advisory_xact_lock(hashtext($1))", [`credits:${org.id}`]);
         const balance = await creditBalance(db, org.id);
         if (balance < charge)
           fail(402, "quota_exceeded", `${meter.unit} allowance used (${included}). Upgrade the plan or add credits.`);
@@ -357,7 +370,7 @@ export async function recordUsage(ctx: Ctx, org: Org, a: { meter: string; quanti
       [id, org.id, meter.id, a.quantity, billedAs, cost, a.idempotencyKey]);
     if (!event) {
       const [existing] = await db.query("select * from usage_events where org_id=$1 and idempotency_key=$2", [org.id, a.idempotencyKey]);
-      return { event: existing, replay: true, overageQty: 0 };
+      return replayOf(existing);
     }
     if (billedAs === "credits")
       await db.query("insert into credit_ledger (id, org_id, delta_cents, reason, ref) values ($1,$2,$3,'usage',$4)",

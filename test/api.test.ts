@@ -89,6 +89,19 @@ describe("usage, free tiers and prepaid credits", () => {
     expect(ent.body.credits_cents).toBe(2480);
   });
 
+  it("refuses an idempotency key reused for a different quantity or meter, recording nothing", async () => {
+    const { apiKey, orgId } = await signup("Reuse", "individual");
+    const first = { meter: "scalvs_agent_task", quantity: 2.5, idempotencyKey: "same" };
+    expect((await call("POST", "/v1/usage", apiKey, first)).status).toBe(200);
+    expect((await call("POST", "/v1/usage", apiKey, first)).body.replay).toBe(true);
+    for (const change of [{ quantity: 3 }, { meter: "cndctr_execution_credit" }]) {
+      const res = await call("POST", "/v1/usage", apiKey, { ...first, ...change });
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe("idempotency_key_reused");
+    }
+    expect((await db.query<{ n: number }>("select count(*)::int as n from usage_events where org_id=$1", [orgId]))[0].n).toBe(1);
+  });
+
   it("adopts the event a concurrent request inserted instead of charging a second time", async () => {
     const { apiKey, orgId } = await signup("Race", "individual");
     const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_25" });
@@ -120,6 +133,27 @@ describe("usage, free tiers and prepaid credits", () => {
     expect((await res.json() as any).replay).toBe(true);
     expect((await db.query<{ n: number }>("select count(*)::int as n from usage_events where org_id=$1", [orgId]))[0].n).toBe(1);
     expect((await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents).toBe(before);
+  });
+});
+
+describe("credit spending lock", () => {
+  it("takes an org-wide lock before reading the balance, so two meters can't spend the same credits", async () => {
+    const { apiKey, orgId } = await signup("TwoMeters");
+    const seen: string[] = [];
+    const spy = (d: Db): Db => ({ ...d,
+      query: <T>(q: string, p?: unknown[]) => {
+        if (q.includes("pg_advisory_xact_lock")) seen.push(`lock ${p?.[0]}`);
+        if (q.includes("sum(delta_cents)")) seen.push("balance");
+        return d.query<T>(q, p);
+      },
+      tx: (fn) => d.tx((t) => fn(spy(t))),
+    });
+    const spied = createApp({ ...ctx, db: spy(db) });
+    const res = await spied.request("/v1/usage", { method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ meter: "scalvs_agent_task", quantity: 100000, idempotencyKey: "lock1" }) });
+    expect(res.status).toBe(402);
+    expect(seen).toEqual([`lock ${orgId}:scalvs_agent_task`, `lock credits:${orgId}`, "balance"]);
   });
 });
 

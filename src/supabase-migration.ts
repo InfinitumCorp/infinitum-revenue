@@ -1,5 +1,5 @@
 import { DB_SCHEMA } from "./db.js";
-import { CID_SCHEMA_SQL, DROP_SCHEMA_SQL, ORDER_BALANCE_SCHEMA_SQL, SCHEMA_SQL, SIGNUP_SCHEMA_SQL, DROP_OWNER_SCHEMA_SQL, DROP_PROOF_REPLAY_SCHEMA_SQL } from "./schema.js";
+import { CID_SCHEMA_SQL, DROP_SCHEMA_SQL, ORDER_BALANCE_SCHEMA_SQL, SCHEMA_SQL, SIGNUP_SCHEMA_SQL, DROP_OWNER_SCHEMA_SQL, DROP_PROOF_REPLAY_SCHEMA_SQL, PAYOUT_DESTINATION_SCHEMA_SQL } from "./schema.js";
 
 export const SUPABASE_MIGRATION_FILE = "supabase/migrations/20261107202600_infinitum_revenue.sql";
 export const DROP_MIGRATION_FILE = "supabase/migrations/20261108200000_genesis_drop.sql";
@@ -8,6 +8,7 @@ export const ORDER_BALANCE_MIGRATION_FILE = "supabase/migrations/20261205090000_
 export const SIGNUP_MIGRATION_FILE = "supabase/migrations/20261213010000_signup_ip_throttle.sql";
 export const DROP_OWNER_MIGRATION_FILE = "supabase/migrations/20261213110000_drop_owner_proof.sql";
 export const DROP_PROOF_REPLAY_MIGRATION_FILE = "supabase/migrations/20261213120000_drop_proof_replay.sql";
+export const PAYOUT_DESTINATION_MIGRATION_FILE = "supabase/migrations/20261213200000_payout_destination.sql";
 
 /**
  * Every Supabase migration for this product, in apply order. Each is generated
@@ -23,6 +24,7 @@ export function supabaseMigrations(): { file: string; sql: string }[] {
     { file: SIGNUP_MIGRATION_FILE, sql: wrap(SIGNUP_SCHEMA_SQL, "Public signup per-IP throttle (hashed IPs only).") },
     { file: DROP_OWNER_MIGRATION_FILE, sql: wrap(DROP_OWNER_SCHEMA_SQL, "Genesis Drop wallet-owner proof (signed picks lock the wallet).") },
     { file: DROP_PROOF_REPLAY_MIGRATION_FILE, sql: wrap(DROP_PROOF_REPLAY_SCHEMA_SQL, "Genesis Drop signed-request replay guard (newest accepted issuedAt).") },
+    { file: PAYOUT_DESTINATION_MIGRATION_FILE, sql: wrap(PAYOUT_DESTINATION_SCHEMA_SQL, "Token payout destination snapshot (wallet sealed at rest).") },
   ];
 }
 
