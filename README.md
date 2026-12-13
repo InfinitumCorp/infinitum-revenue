@@ -84,7 +84,7 @@ Country and site-category annotation for cyber review uses the v2fly `geoip.dat`
 ## Go live
 
 1. `STRIPE_SECRET_KEY=sk_test_... npm run stripe:sync` creates products, prices (lookup keys `inf_<plan>`) and billing meters. Run it again whenever you change `src/catalog.ts`.
-2. In Stripe, add a webhook to `https://<api>/v1/webhooks/payments` for `checkout.session.completed`, `customer.subscription.*`, `invoice.paid`, `invoice.payment_failed`, `charge.refunded` and `charge.dispute.closed`. Enable Connect (Express) for contributor payouts.
+2. In Stripe, add a webhook to `https://<api>/v1/webhooks/payments` for `checkout.session.completed`, `checkout.session.async_payment_succeeded` (delayed payment methods such as bank debits), `customer.subscription.*`, `invoice.paid`, `invoice.payment_failed`, `charge.refunded` and `charge.dispute.closed`. Enable Connect (Express) for contributor payouts.
 3. Set the secrets above, apply the Supabase migration, then deploy with `npm run deploy` (production, which needs sign-off first).
 
 ## API
@@ -126,6 +126,7 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 ## Known gaps
 
 - Refunds and lost disputes are reversed automatically (credits clawed back, contributor share reversed, licence/order/mission closed on a full refund). Money already paid out to a contributor is not pulled back from their bank; it becomes a negative balance recovered from future earnings.
+- A mission cancelled before its Checkout payment arrives is refunded in full when the payment lands.
 - Cancelling a mission refunds the unspent budget automatically; if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
 - Token settlement (on-chain payouts via FIRM Wallet) is not implemented; token payouts stay `pending`.
 - No end-user UI; this is the API the site and products call.

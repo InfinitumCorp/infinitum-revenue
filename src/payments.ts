@@ -185,7 +185,10 @@ export class StripePayments implements PaymentProvider {
           cancelAtPeriodEnd: !!o.cancel_at_period_end,
         };
       }
-      case "checkout.session.completed": {
+      // Delayed methods (bank debits and transfers) complete the session while still "unpaid";
+      // the money is confirmed later by async_payment_succeeded, which must fulfil the purchase.
+      case "checkout.session.completed":
+      case "checkout.session.async_payment_succeeded": {
         if (o.mode !== "payment" || o.payment_status !== "paid") return { kind: "ignored", eventId: e.id, type: e.type };
         // Sessions opened by hand in the dashboard carry no metadata; recording
         // one would violate NOT NULL columns and make Stripe retry forever.
