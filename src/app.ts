@@ -329,7 +329,8 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   // Cloudflare the Worker's cron trigger calls the same flush directly.
   app.get("/cron/flush-usage", async (c) => {
     if (!secretMatches(bearer(c), process.env.CRON_SECRET)) fail(401, "unauthorized", "Cron secret required");
-    return c.json(await billing.flushUnreportedUsage(ctx));
+    const flushed = await billing.flushUnreportedUsage(ctx);
+    return c.json({ ...flushed, prunedSignupIps: await billing.pruneSignupIps(db) });
   });
 
   return app;

@@ -2,7 +2,7 @@
 // its own short-lived Postgres connection, then closes it after the response.
 import { drainAws } from "./aws.js";
 import { bootFromEnv } from "./boot.js";
-import { flushUnreportedUsage } from "./services/billing.js";
+import { flushUnreportedUsage, pruneSignupIps } from "./services/billing.js";
 
 interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
@@ -25,6 +25,12 @@ export default {
     try {
       const result = await flushUnreportedUsage(appCtx);
       console.log("[cron] flush-usage", JSON.stringify(result));
+      // Separate step so a pruning failure never hides the usage flush result.
+      try {
+        console.log("[cron] prune-signup-ips", await pruneSignupIps(appCtx.db));
+      } catch (err) {
+        console.error("[cron] prune-signup-ips failed", err);
+      }
     } finally {
       ctx.waitUntil(appCtx.db.close?.() ?? Promise.resolve());
       if (appCtx.pending?.length) ctx.waitUntil(drainAws(appCtx));
