@@ -6,6 +6,7 @@
  *  - nothing is listed without an active consent for (product, "data_licensing");
  *  - withdrawing consent delists every asset that relied on it;
  *  - buyers can only license an asset for a use the contributor permitted;
+ *  - nobody buys from themselves (own assets or own missions), which would turn a card payment into a payout;
  *  - earnings are held for the product's refund window before they can be paid out.
  */
 import { newId, type Db } from "../db.js";
@@ -178,6 +179,7 @@ export const openMissions = (db: Db, product: string) =>
 export async function submitToMission(db: Db, contributor: Org, missionId: string, assetId: string) {
   const [m] = await db.query("select * from missions where id=$1 and status='open'", [missionId]);
   if (!m) fail(404, "mission_unavailable", "Mission is not open");
+  if (m.buyer_org_id === contributor.id) fail(400, "own_mission", "Cannot submit to your own mission");
   const [a] = await db.query(`select a.* from data_assets a where a.id=$1 and a.contributor_org_id=$2 and ${LIVE_ASSET}`, [assetId, contributor.id]);
   if (!a) fail(404, "asset_unavailable", "Asset not found or not listed");
   if (a.product !== m.product || !a.permitted_uses.includes(m.permitted_use))
@@ -199,6 +201,8 @@ export async function reviewSubmission(db: Db, buyer: Org, submissionId: string,
       await tx.query("update mission_submissions set status='rejected' where id=$1", [submissionId]);
       return { status: "rejected" };
     }
+    // Submissions stored before own-mission submissions were refused can still only be rejected.
+    if (s.contributor_org_id === buyer.id) fail(400, "own_mission", "Cannot accept your own submission");
     if (s.slots_filled >= s.slots) fail(409, "mission_full", "All mission slots are filled");
     // A cancelled mission has had its unfilled slots refunded, so nothing is left to pay a reward from.
     if (s.mission_status !== "open") fail(409, "mission_unavailable", "Mission is not open");

@@ -80,6 +80,29 @@ describe("mission submission review", () => {
     await expectUntouched(missionId);
   });
 
+  it("does not let a buyer submit to their own mission", async () => {
+    const { buyer, missionId } = await submitted();
+    await call("POST", "/v1/consents", buyer.apiKey, { product: "hrvst" });
+    const own = await call("POST", "/v1/marketplace/assets", buyer.apiKey, { product: "hrvst", title: "Ours",
+      permittedUses: ["accessibility_mapping"], priceCents: 500, contentHash: "sha256:" + "b".repeat(64) });
+
+    const r = await call("POST", `/v1/missions/${missionId}/submissions`, buyer.apiKey, { assetId: own.body.id });
+    expect(r.status).toBe(400);
+    expect(r.body.error.code).toBe("own_mission");
+    expect(await db.query("select id from mission_submissions where contributor_org_id=$1", [buyer.orgId])).toHaveLength(0);
+  });
+
+  it("does not pay out an own submission that is already queued", async () => {
+    const { buyer, missionId, review } = await submitted();
+    await db.query("update mission_submissions set contributor_org_id=$1", [buyer.orgId]);
+
+    const r = await review(true);
+    expect(r.status).toBe(400);
+    expect(r.body.error.code).toBe("own_mission");
+    await expectUntouched(missionId);
+    expect((await review(false)).body.status).toBe("rejected");
+  });
+
   // PGlite runs transactions one at a time, so this checks the outcome only, not the Postgres row lock.
   it("counts one slot when the same submission is accepted twice at once", async () => {
     const { missionId, review } = await submitted();
