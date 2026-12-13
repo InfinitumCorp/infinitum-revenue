@@ -68,6 +68,43 @@ describe("$FIRM Suite", () => {
   });
 });
 
+describe("subscription events delivered out of order", () => {
+  const setup = async () => {
+    const { apiKey, orgId } = await signup("Grace", "individual");
+    const send = (status: string) => webhook({ kind: "subscription.updated", orgId, planId: "cumulus_drive_200", status, quantity: 1,
+      providerSubscriptionId: "sub_order", periodStart: new Date(), periodEnd: new Date(Date.now() + 864e5), cancelAtPeriodEnd: false } as any);
+    const failed = () => webhook({ kind: "invoice.failed", invoiceId: "in_late", customerId: "cus_x", providerSubscriptionId: "sub_order" } as any);
+    const stored = async () => (await db.query("select status from subscriptions where provider_subscription_id='sub_order'"))[0]!.status;
+    const plan = async () => (await call("GET", "/v1/me/entitlements", apiKey)).body.products.find((p: any) => p.product === "cumulus").plan;
+    return { send, failed, stored, plan };
+  };
+
+  it("never brings a cancelled subscription back", async () => {
+    const { send, failed, stored, plan } = await setup();
+    await send("active");
+    await send("canceled");
+    await send("active");
+    await failed();
+    await send("past_due");
+    expect(await stored()).toBe("canceled");
+    expect(await plan()).not.toBe("cumulus_drive_200");
+  });
+
+  it("ignores a late 'incomplete' but still follows real status changes", async () => {
+    const { send, failed, stored, plan } = await setup();
+    await send("incomplete");
+    await failed();
+    expect(await stored()).toBe("incomplete");
+    await send("active");
+    await send("incomplete");
+    expect(await plan()).toBe("cumulus_drive_200");
+    await failed();
+    expect(await stored()).toBe("past_due");
+    await send("active");
+    expect(await stored()).toBe("active");
+  });
+});
+
 describe("usage, free tiers and prepaid credits", () => {
   it("allows free allowance, blocks beyond it, then draws on credits; idempotent", async () => {
     const { apiKey, orgId } = await signup("Ada", "individual");

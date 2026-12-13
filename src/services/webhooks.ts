@@ -36,8 +36,10 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
         break;
       }
       case "invoice.failed":
+        // Only a running subscription becomes past_due: a late failure must not revive an ended one.
         if (e.providerSubscriptionId)
-          await db.query("update subscriptions set status='past_due', updated_at=now() where provider_subscription_id=$1", [e.providerSubscriptionId]);
+          await db.query(`update subscriptions set status='past_due', updated_at=now()
+            where provider_subscription_id=$1 and status in ('active','trialing')`, [e.providerSubscriptionId]);
         break;
       case "charge.refunded":
         await lockPayment(db, e.paymentIntentId);

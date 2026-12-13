@@ -267,6 +267,11 @@ export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: stri
   return session;
 }
 
+/**
+ * Mirrors a Stripe subscription. Events can arrive in any order, so two moves Stripe never makes are
+ * refused: leaving a terminal status (canceled, incomplete_expired), which would hand a cancelled plan
+ * back, and falling back to the initial `incomplete`, which would cut off a paying customer.
+ */
 export async function upsertSubscription(db: Db, e: {
   providerSubscriptionId: string; orgId: string; planId: string; status: string; quantity: number;
   periodStart: Date | null; periodEnd: Date | null; cancelAtPeriodEnd: boolean;
@@ -279,7 +284,9 @@ export async function upsertSubscription(db: Db, e: {
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
      on conflict (provider_subscription_id) do update set plan_id=excluded.plan_id, product=excluded.product,
        status=excluded.status, quantity=excluded.quantity, current_period_start=excluded.current_period_start,
-       current_period_end=excluded.current_period_end, cancel_at_period_end=excluded.cancel_at_period_end, updated_at=now()`,
+       current_period_end=excluded.current_period_end, cancel_at_period_end=excluded.cancel_at_period_end, updated_at=now()
+     where subscriptions.status not in ('canceled','incomplete_expired')
+       and (excluded.status <> 'incomplete' or subscriptions.status = 'incomplete')`,
     [newId("sub"), e.orgId, plan.id, plan.product, e.status, e.quantity, e.providerSubscriptionId,
      e.periodStart, e.periodEnd, e.cancelAtPeriodEnd]);
 }
