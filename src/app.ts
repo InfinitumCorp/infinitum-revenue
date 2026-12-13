@@ -206,6 +206,19 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   });
   admin.delete("/licences/:id", async (c) => c.json({ revoked: (await contracts.revokeLicence(db, c.req.param("id"))).length === 1 }));
 
+  admin.get("/payouts/pending", async (c) => {
+    c.header("cache-control", "no-store"); // carries wallet addresses
+    return c.json(await market.listPendingTokenPayouts(ctx));
+  });
+  admin.post("/payouts/:id/sent", async (c) => {
+    const b = await body(c, z.object({ txRef: z.string().trim().min(1).max(200) }));
+    return c.json(await market.markTokenPayoutSent(db, c.req.param("id"), b.txRef));
+  });
+  admin.post("/payouts/:id/failed", async (c) => {
+    const b = await body(c, z.object({ reason: z.string().trim().min(1).max(500) }));
+    return c.json(await market.markTokenPayoutFailed(db, c.req.param("id"), b.reason));
+  });
+
   admin.post("/usage/flush", async (c) => c.json(await billing.flushUnreportedUsage(ctx)));
   admin.get("/reports/revenue", async (c) => c.json(await revenueReport(db)));
 

@@ -1,0 +1,94 @@
+/** Token payout settlement: the operator hand-off, run offline on PGlite with a test-only master key. */
+import { beforeEach, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import type { Ctx } from "../src/context.js";
+import { AtRest } from "../src/crypto/atrest.js";
+import { migrate, pgliteDb, type Db } from "../src/db.js";
+import { FakePayments } from "../src/payments.js";
+
+const ADMIN = "a".repeat(40);
+const WALLET = "FirmWalletSolanaAddr1111111111111111111";
+const OTHER_WALLET = "OtherWalletSolanaAddr2222222222222222222";
+
+let db: Db, ctx: Ctx, app: ReturnType<typeof createApp>;
+
+beforeEach(async () => {
+  db = await pgliteDb();
+  await migrate(db);
+  ctx = { db, pay: new FakePayments(), atrest: new AtRest(new Uint8Array(64).fill(7)),
+    config: { publicUrl: "https://infinitum.test", returnHosts: [], adminApiKey: ADMIN, tokenPayoutsEnabled: true } };
+  app = createApp(ctx);
+});
+
+async function call(method: string, path: string, key?: string, body?: unknown) {
+  const res = await app.request(path, { method,
+    headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  return { status: res.status, body: await res.json() as any, headers: res.headers };
+}
+
+/** A contributor with $50 available and a pending token payout of it. */
+async function pendingPayout() {
+  const { orgId, apiKey } = (await call("POST", "/v1/signup", undefined, { name: "Payee", kind: "individual" })).body;
+  await db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ('ern_seed',$1,5000,'mission','seed')", [orgId]);
+  await call("POST", "/v1/payout-account", apiKey, { method: "token", walletAddress: WALLET, network: "solana" });
+  const p = await call("POST", "/v1/payouts", apiKey);
+  expect(p.body).toMatchObject({ amountCents: 5000, status: "pending" });
+  return { orgId, apiKey, id: p.body.id as string };
+}
+const available = async (apiKey: string) => (await call("GET", "/v1/earnings", apiKey)).body.availableCents;
+const pending = () => call("GET", "/v1/admin/payouts/pending", ADMIN);
+
+describe("token payout settlement", () => {
+  it("never writes the opened wallet address back to the database", async () => {
+    const { orgId } = await pendingPayout();
+    await pending();
+    const [acct] = await db.query("select wallet_address from payout_accounts where org_id=$1", [orgId]);
+    const [payout] = await db.query("select destination from payouts where org_id=$1", [orgId]);
+    for (const stored of [acct!.wallet_address, payout!.destination]) {
+      expect(stored).toMatch(/^inf5:/);
+      expect(stored).not.toContain("FirmWallet");
+    }
+  });
+
+  it("lists the wallet the payout was requested for, even after the account changes", async () => {
+    const { orgId, apiKey, id } = await pendingPayout();
+    await call("POST", "/v1/payout-account", apiKey, { method: "token", walletAddress: OTHER_WALLET, network: "base" });
+    const res = await pending();
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.body).toEqual([expect.objectContaining({ id, orgId, amountCents: 5000, walletAddress: WALLET, network: "solana" })]);
+  });
+
+  it("is closed to anyone without the admin key", async () => {
+    const { apiKey, id } = await pendingPayout();
+    expect((await call("GET", "/v1/admin/payouts/pending", apiKey)).status).toBe(401);
+    expect((await call("POST", `/v1/admin/payouts/${id}/sent`, apiKey, { txRef: "tx1" })).status).toBe(401);
+    expect((await call("POST", `/v1/admin/payouts/${id}/failed`, undefined, { reason: "x" })).status).toBe(401);
+  });
+
+  it("records a sent payout once and refuses to fail it afterwards", async () => {
+    const { apiKey, id } = await pendingPayout();
+    expect((await call("POST", `/v1/admin/payouts/${id}/sent`, ADMIN, {})).status).toBe(400);
+    expect((await call("POST", `/v1/admin/payouts/${id}/sent`, ADMIN, { txRef: "tx1" })).status).toBe(200);
+    expect((await call("POST", `/v1/admin/payouts/${id}/sent`, ADMIN, { txRef: "tx1" })).status).toBe(200);
+    expect((await call("POST", `/v1/admin/payouts/${id}/sent`, ADMIN, { txRef: "tx2" })).status).toBe(409);
+    expect((await call("POST", `/v1/admin/payouts/${id}/failed`, ADMIN, { reason: "x" })).status).toBe(409);
+    expect((await pending()).body).toEqual([]);
+    expect(await available(apiKey)).toBe(0);
+  });
+
+  it("returns the money once when a payout fails", async () => {
+    const { apiKey, id } = await pendingPayout();
+    expect((await call("POST", `/v1/admin/payouts/${id}/failed`, ADMIN, { reason: "bad address" })).status).toBe(200);
+    expect((await call("POST", `/v1/admin/payouts/${id}/failed`, ADMIN, { reason: "bad address" })).status).toBe(409);
+    expect((await call("POST", `/v1/admin/payouts/${id}/sent`, ADMIN, { txRef: "tx1" })).status).toBe(409);
+    expect(await available(apiKey)).toBe(5000);
+  });
+
+  it("does not let a bank payout be settled by hand", async () => {
+    const { orgId } = await pendingPayout();
+    await db.query("insert into payouts (id, org_id, amount_cents, method, status) values ('pay_bank',$1,100,'bank','pending')", [orgId]);
+    expect((await call("POST", "/v1/admin/payouts/pay_bank/failed", ADMIN, { reason: "x" })).status).toBe(404);
+    expect((await pending()).body).toHaveLength(1);
+  });
+});

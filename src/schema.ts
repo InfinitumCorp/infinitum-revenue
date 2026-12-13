@@ -321,3 +321,14 @@ alter table drop_registrations add column if not exists owner_verified_at timest
 export const DROP_PROOF_REPLAY_SCHEMA_SQL = String.raw`
 alter table drop_registrations add column if not exists owner_proof_at timestamptz;
 `;
+
+/**
+ * Payout destination snapshot (13 Dec 2026). A token payout remembers the wallet
+ * and network it was requested for, so changing the payout account later cannot
+ * redirect it. The wallet is copied as stored (inf512 envelope when a master key
+ * is set). Its own migration so the applied ones stay untouched.
+ */
+export const PAYOUT_DESTINATION_SCHEMA_SQL = String.raw`
+alter table payouts add column if not exists destination text;
+alter table payouts add column if not exists network text;
+`;
