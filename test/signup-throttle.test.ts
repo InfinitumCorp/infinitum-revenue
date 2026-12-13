@@ -3,7 +3,7 @@ import { createApp } from "../src/app.js";
 import { migrate, pgliteDb, type Db } from "../src/db.js";
 import { FakePayments } from "../src/payments.js";
 import type { Ctx } from "../src/context.js";
-import { MAX_SIGNUPS_PER_IP_PER_DAY } from "../src/services/billing.js";
+import { MAX_SIGNUPS_PER_IP_PER_DAY, pruneSignupIps } from "../src/services/billing.js";
 
 let db: Db, app: ReturnType<typeof createApp>;
 beforeEach(async () => {
@@ -45,5 +45,32 @@ describe("public signup per-IP throttle", () => {
     for (let i = 0; i < MAX_SIGNUPS_PER_IP_PER_DAY + 2; i++) expect((await signup(`Anon ${i}`)).status).toBe(201);
     const [r] = await db.query<{ n: string }>("select count(*)::text as n from signup_ips");
     expect(Number(r!.n)).toBe(0);
+  });
+
+  it("prunes only throttle rows older than 24h, keeping the live window intact", async () => {
+    for (let i = 0; i < 3; i++) await signup(`Old ${i}`, { "cf-connecting-ip": "203.0.113.11" });
+    await db.query("update signup_ips set created_at = now() - interval '25 hours'");
+    for (let i = 0; i < 2; i++) await signup(`New ${i}`, { "cf-connecting-ip": "203.0.113.11" });
+    expect(await pruneSignupIps(db)).toBe(3);
+    const [r] = await db.query<{ n: string }>("select count(*)::text as n from signup_ips");
+    expect(Number(r!.n)).toBe(2);
+    expect(await pruneSignupIps(db)).toBe(0);
+    // Orgs themselves are never touched by pruning.
+    const [o] = await db.query<{ n: string }>("select count(*)::text as n from orgs");
+    expect(Number(o!.n)).toBe(5);
+  });
+
+  it("the cron endpoint reports how many throttle rows it pruned", async () => {
+    const saved = process.env.CRON_SECRET;
+    process.env.CRON_SECRET = "cron-secret-for-tests-0123456789";
+    try {
+      await signup("Stale", { "cf-connecting-ip": "203.0.113.12" });
+      await db.query("update signup_ips set created_at = now() - interval '2 days'");
+      const res = await app.request("/cron/flush-usage", { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ pending: 0, sent: 0, prunedSignupIps: 1 });
+    } finally {
+      if (saved === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = saved;
+    }
   });
 });

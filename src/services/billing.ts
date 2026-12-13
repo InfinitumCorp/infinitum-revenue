@@ -46,6 +46,17 @@ export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kin
   });
 }
 
+/**
+ * Deletes signup-throttle rows older than the 24h window: they no longer count
+ * toward any limit, so keeping them only retains (hashed) client-IP data longer
+ * than needed. Run on the cron schedule. Returns how many rows were removed.
+ */
+export async function pruneSignupIps(db: Db): Promise<number> {
+  const rows = await db.query<{ n: string }>(
+    "with gone as (delete from signup_ips where created_at <= now() - interval '24 hours' returning 1) select count(*)::text as n from gone");
+  return Number(rows[0]?.n ?? 0);
+}
+
 export async function orgForApiKey(db: Db, key: string): Promise<Org | null> {
   const [row] = await db.query<Org>(
     `select o.* from api_keys k join orgs o on o.id=k.org_id where k.key_hash=$1 and k.revoked_at is null`, [hashKey(key)]);
