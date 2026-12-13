@@ -5,7 +5,7 @@ import { applyCreditTopup, upsertSubscription } from "./billing.js";
 import { markOrderBalancePaid, markOrderCheckoutPaid } from "./commerce.js";
 import { activateLicence, fundMission } from "./marketplace.js";
 import { applyReferralCommission, markMilestonePaid } from "./contracts.js";
-import { applyRefund, recordPayment } from "./refunds.js";
+import { applyRefund, earlyReturnedCents, lockPayment, recordPayment } from "./refunds.js";
 
 export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
   return ctx.db.tx(async (db) => {
@@ -16,13 +16,18 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
       case "subscription.updated":
         await upsertSubscription(db, e);
         break;
-      case "checkout.completed":
+      case "checkout.completed": {
+        if (e.paymentIntentId) await lockPayment(db, e.paymentIntentId);
         await recordPayment(db, e);
+        // Refunds and disputes can be delivered first. Fulfil as usual, then take back what was returned.
+        const returned = e.paymentIntentId ? await earlyReturnedCents(db, e.paymentIntentId) : 0;
         if (e.purpose === "credits") await applyCreditTopup(db, e.orgId, e.ref, e.sessionId);
         else if (e.purpose === "order") await markOrderCheckoutPaid(db, e.ref);
-        else if (e.purpose === "licence") await activateLicence(db, ctx.pay, e.ref);
-        else if (e.purpose === "mission") await fundMission(db, ctx.pay, e.ref);
+        else if (e.purpose === "licence") await activateLicence(db, ctx.pay, e.ref, returned);
+        else if (e.purpose === "mission") await fundMission(db, ctx.pay, e.ref, returned);
+        if (returned > 0) await applyRefund(db, { paymentIntentId: e.paymentIntentId!, cumulativeCents: returned, eventId: e.eventId });
         break;
+      }
       case "invoice.paid": {
         if (e.metadata.milestone_id) await markMilestonePaid(db, e.metadata.milestone_id);
         if (e.metadata.order_id) await markOrderBalancePaid(db, e.metadata.order_id);
@@ -35,11 +40,13 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
           await db.query("update subscriptions set status='past_due', updated_at=now() where provider_subscription_id=$1", [e.providerSubscriptionId]);
         break;
       case "charge.refunded":
+        await lockPayment(db, e.paymentIntentId);
         return { duplicate: false, refund: await applyRefund(db, { paymentIntentId: e.paymentIntentId, cumulativeCents: e.amountCents, eventId: e.eventId }) };
       case "dispute.lost": {
+        await lockPayment(db, e.paymentIntentId);
         const [p] = await db.query("select refunded_cents from payments where payment_intent_id=$1", [e.paymentIntentId]);
         const cumulative = Number(p?.refunded_cents ?? 0) + e.amountCents;
-        return { duplicate: false, refund: await applyRefund(db, { paymentIntentId: e.paymentIntentId, cumulativeCents: cumulative, eventId: e.eventId }) };
+        return { duplicate: false, refund: await applyRefund(db, { paymentIntentId: e.paymentIntentId, cumulativeCents: cumulative, eventId: e.eventId, dispute: true }) };
       }
     }
     return { duplicate: false };

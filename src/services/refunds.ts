@@ -7,6 +7,8 @@
  *   mission → a full refund cancels an open mission; contributors keep rewards for accepted work
  * Payouts already sent are not clawed back from bank accounts: a reversal makes the earnings
  * balance negative and is recovered from future earnings.
+ * The provider does not guarantee event order: a refund or lost dispute that arrives before the
+ * payment is recorded is kept in the audit log and applied as soon as the checkout event lands.
  */
 import { newId, type Db } from "../db.js";
 import { audit } from "../context.js";
@@ -21,8 +23,28 @@ export async function recordPayment(db: Db, p: { paymentIntentId?: string; orgId
 export const paymentFor = async (db: Db, purpose: string, ref: string) =>
   (await db.query("select * from payments where purpose=$1 and ref=$2", [purpose, ref]))[0] ?? null;
 
+/** Serialises the events of one payment until commit, so a refund and its checkout cannot miss each other. */
+export const lockPayment = async (db: Db, paymentIntentId: string) => {
+  await db.query("select pg_advisory_xact_lock(hashtext($1))", [paymentIntentId]);
+};
+
+/**
+ * Money already returned on a payment before it was recorded: the highest cumulative refund seen
+ * (refund events are cumulative) plus every lost dispute (they are not).
+ */
+export async function earlyReturnedCents(db: Db, paymentIntentId: string) {
+  // The detail may be stored as a JSON string holding the object, depending on the driver.
+  const [r] = await db.query(`select
+      coalesce(max((d->>'cumulativeCents')::bigint) filter (where d->>'dispute' is null), 0) as refunded,
+      coalesce(sum((d->>'cumulativeCents')::bigint) filter (where d->>'dispute' is not null), 0) as disputed
+    from (select case when jsonb_typeof(detail) = 'string' then (detail #>> '{}')::jsonb else detail end as d
+      from audit_log where action = 'refund.unmatched') x
+    where d->>'paymentIntentId' = $1`, [paymentIntentId]);
+  return Number(r!.refunded) + Number(r!.disputed);
+}
+
 /** Applies a refund given the CUMULATIVE amount refunded on the payment. Safe to call repeatedly. */
-export async function applyRefund(db: Db, a: { paymentIntentId: string; cumulativeCents: number; eventId: string }) {
+export async function applyRefund(db: Db, a: { paymentIntentId: string; cumulativeCents: number; eventId: string; dispute?: true }) {
   const [p] = await db.query("select * from payments where payment_intent_id=$1 for update", [a.paymentIntentId]);
   if (!p) {
     await audit(db, null, "payments", "refund.unmatched", a);

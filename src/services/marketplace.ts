@@ -94,12 +94,21 @@ export async function buyLicence(ctx: Ctx, buyer: Org, assetId: string, permitte
   return { licenceId: id, checkoutUrl: session.url, grossCents: gross };
 }
 
+/** Refunds what is still held of a payment. Null when there is no matched payment or nothing is left
+ *  (the provider rejects refunding returned money again, which would fail the webhook on every retry). */
+async function refundRemainder(pay: Pick<PaymentProvider, "refund">, payment: Record<string, any> | null,
+  alreadyReturnedCents: number, idempotencyKey: string) {
+  const amountCents = payment ? Number(payment.amount_cents) - alreadyReturnedCents : 0;
+  if (amountCents <= 0) return null;
+  return (await pay.refund({ paymentIntentId: payment!.payment_intent_id, amountCents, idempotencyKey })).id;
+}
+
 /**
  * Activates a paid licence. If the asset stopped being live between checkout and payment (consent
  * withdrawn, delisted or expired) the licence is refused: the buyer is refunded in full, the
  * contributor is not credited, and the licence ends as 'refunded'. Must run inside the webhook tx.
  */
-export async function activateLicence(db: Db, pay: Pick<PaymentProvider, "refund">, licenceId: string) {
+export async function activateLicence(db: Db, pay: Pick<PaymentProvider, "refund">, licenceId: string, alreadyReturnedCents = 0) {
   const [l] = await db.query("select * from asset_licences where id=$1 and status='pending_payment' for update", [licenceId]);
   if (!l) return { status: "ignored" as const };
   const [asset] = await db.query(`select a.contributor_org_id, a.product from data_assets a where a.id=$1 and ${LIVE_ASSET} for update of a`, [l.asset_id]);
@@ -107,9 +116,7 @@ export async function activateLicence(db: Db, pay: Pick<PaymentProvider, "refund
     await db.query("update asset_licences set status='refunded' where id=$1", [l.id]);
     const payment = await paymentFor(db, "licence", l.id);
     // refundId is null only when the original payment cannot be matched; the refund then has to be issued manually.
-    const refundId = payment
-      ? (await pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: Number(payment.amount_cents), idempotencyKey: `licence_unavailable_${l.id}` })).id
-      : null;
+    const refundId = await refundRemainder(pay, payment, alreadyReturnedCents, `licence_unavailable_${l.id}`);
     await audit(db, l.buyer_org_id, "payments", "licence.refused", { licenceId: l.id, assetId: l.asset_id, reason: "asset_unavailable", refundId });
     return { status: "refused" as const, refundId };
   }
@@ -148,7 +155,7 @@ export async function createMission(ctx: Ctx, buyer: Org, a: {
  * Opens a paid mission. A buyer can cancel while the Checkout session is still payable; a payment that
  * arrives after that is refunded in full. Must run inside the webhook tx, after the payment is recorded.
  */
-export async function fundMission(db: Db, pay: Pick<PaymentProvider, "refund">, missionId: string) {
+export async function fundMission(db: Db, pay: Pick<PaymentProvider, "refund">, missionId: string, alreadyReturnedCents = 0) {
   // Row lock so this cannot interleave with cancelMission.
   const [m] = await db.query("select * from missions where id=$1 for update", [missionId]);
   if (m?.status === "pending_funding") {
@@ -158,9 +165,7 @@ export async function fundMission(db: Db, pay: Pick<PaymentProvider, "refund">, 
   if (m?.status !== "cancelled") return { status: "ignored" as const };
   const payment = await paymentFor(db, "mission", m.id);
   // refundId is null only when the original payment cannot be matched; the refund then has to be issued manually.
-  const refundId = payment
-    ? (await pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: Number(payment.amount_cents), idempotencyKey: `mission_unfunded_${m.id}` })).id
-    : null;
+  const refundId = await refundRemainder(pay, payment, alreadyReturnedCents, `mission_unfunded_${m.id}`);
   await audit(db, m.buyer_org_id, "payments", "mission.refused", { missionId: m.id, reason: "cancelled_before_payment", refundId });
   return { status: "refused" as const, refundId };
 }
