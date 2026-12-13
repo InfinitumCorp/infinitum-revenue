@@ -4,7 +4,7 @@ import { createApp } from "../src/app.js";
 import { migrate, pgliteDb, type Db } from "../src/db.js";
 import { FakePayments } from "../src/payments.js";
 import type { Ctx } from "../src/context.js";
-import { isSolanaAddress, MAX_NEW_PER_IP_PER_DAY, register } from "../src/services/drop.js";
+import { isSolanaAddress, MAX_NEW_PER_IP_PER_DAY, PICKS_UPDATE_COOLDOWN_SECONDS, register } from "../src/services/drop.js";
 
 const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 function b58(bytes: Uint8Array) {
@@ -98,6 +98,32 @@ describe("Genesis Drop", () => {
     const over = await call("POST", "/v1/drop/registrations", { wallet: wallet(), picks: ["FIRM"] });
     expect(over.status).toBe(429);
     expect((await call("POST", "/v1/drop/registrations", { wallet: wallet(), picks: ["FIRM"] }, "192.0.2.50")).status).toBe(201);
+  });
+
+  it("throttles picks changes per wallet but lets identical re-sends through", async () => {
+    const w = wallet();
+    expect((await call("POST", "/v1/drop/registrations", { wallet: w, picks: ["FIRM"] })).status).toBe(201);
+    // First change after registering is free.
+    const first = await call("POST", "/v1/drop/registrations", { wallet: w, picks: ["VEIL"] });
+    expect(first.status).toBe(200);
+    expect(first.body.picks).toEqual(["VEIL"]);
+    // A second change inside the cooldown is refused and the picks stay put.
+    const second = await call("POST", "/v1/drop/registrations", { wallet: w, picks: ["FAB"] });
+    expect(second.status).toBe(429);
+    expect(second.body.error.code).toBe("too_many_updates");
+    expect((await call("GET", `/v1/drop/wallets/${w}`)).body.picks).toEqual(["VEIL"]);
+    // Re-sending the current picks is a no-op, not a throttled write.
+    const [{ updated_at: before }] = await db.query<{ updated_at: string }>("select updated_at::text from drop_registrations where wallet=$1", [w]);
+    const same = await call("POST", "/v1/drop/registrations", { wallet: w, picks: ["VEIL"] });
+    expect(same.status).toBe(200);
+    expect(same.body).toMatchObject({ picks: ["VEIL"], created: false, position: 1 });
+    const [{ updated_at: after }] = await db.query<{ updated_at: string }>("select updated_at::text from drop_registrations where wallet=$1", [w]);
+    expect(after).toBe(before);
+    // Once the cooldown has passed, the wallet can change again.
+    await db.query(`update drop_registrations set updated_at = now() - make_interval(secs => $2::int) where wallet=$1`, [w, PICKS_UPDATE_COOLDOWN_SECONDS + 1]);
+    const later = await call("POST", "/v1/drop/registrations", { wallet: w, picks: ["FAB", "CMLS"] });
+    expect(later.status).toBe(200);
+    expect(later.body.picks).toEqual(["FAB", "CMLS"]);
   });
 
   it("closes at the snapshot", async () => {

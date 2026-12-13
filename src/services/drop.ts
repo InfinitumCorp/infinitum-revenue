@@ -36,6 +36,16 @@ export const TICKERS = DROP.tokens.map((t) => t.ticker) as unknown as [string, .
 /** New registrations allowed per client IP in a rolling 24 hours. */
 export const MAX_NEW_PER_IP_PER_DAY = 5;
 
+/**
+ * Minimum seconds between two picks changes for one wallet. The first change
+ * after registering is always allowed; re-sending the same picks is a no-op and
+ * never throttled. Stops the public endpoint being used to hammer writes on a
+ * single row (the endpoint is unauthenticated).
+ */
+export const PICKS_UPDATE_COOLDOWN_SECONDS = 60;
+
+const samePicks = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join(",") === [...b].sort().join(",");
+
 const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
 /** True when `s` is base58 that decodes to exactly 32 bytes (a Solana public key). */
@@ -105,7 +115,13 @@ export async function register(ctx: Ctx, input: { wallet: string; picks: string[
 
   const existing = await entry(db, wallet);
   if (existing) {
-    await db.query("update drop_registrations set picks = $2, updated_at = now() where wallet = $1", [wallet, picks]);
+    if (samePicks(existing.picks, picks)) return { ...existing, created: false };
+    // Atomic cooldown check: only one of several concurrent changes can win.
+    const [updated] = await db.query(
+      `update drop_registrations set picks = $2, updated_at = now()
+        where wallet = $1 and (updated_at <= created_at or updated_at <= now() - make_interval(secs => $3::int))
+        returning wallet`, [wallet, picks, PICKS_UPDATE_COOLDOWN_SECONDS]);
+    if (!updated) fail(429, "too_many_updates", "This wallet's picks were changed a moment ago. Try again in a minute.");
     return { ...(await entry(db, wallet))!, created: false };
   }
 
