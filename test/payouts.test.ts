@@ -7,8 +7,8 @@ import { migrate, pgliteDb, type Db } from "../src/db.js";
 import { FakePayments } from "../src/payments.js";
 
 const ADMIN = "a".repeat(40);
-const WALLET = "FirmWalletSolanaAddr1111111111111111111";
-const OTHER_WALLET = "OtherWalletSolanaAddr2222222222222222222";
+const WALLET = "So11111111111111111111111111111111111111112";
+const OTHER_WALLET = "0x52908400098527886E0F7030069857D2E4169EE7";
 
 let db: Db, ctx: Ctx, app: ReturnType<typeof createApp>;
 
@@ -47,7 +47,7 @@ describe("token payout settlement", () => {
     const [payout] = await db.query("select destination from payouts where org_id=$1", [orgId]);
     for (const stored of [acct!.wallet_address, payout!.destination]) {
       expect(stored).toMatch(/^inf5:/);
-      expect(stored).not.toContain("FirmWallet");
+      expect(stored).not.toContain(WALLET);
     }
   });
 
@@ -90,5 +90,20 @@ describe("token payout settlement", () => {
     await db.query("insert into payouts (id, org_id, amount_cents, method, status) values ('pay_bank',$1,100,'bank','pending')", [orgId]);
     expect((await call("POST", "/v1/admin/payouts/pay_bank/failed", ADMIN, { reason: "x" })).status).toBe(404);
     expect((await pending()).body).toHaveLength(1);
+  });
+
+  it("refuses an address that is not well formed for its network, and keeps the saved one", async () => {
+    const { orgId, apiKey } = await pendingPayout();
+    const [before] = await db.query("select wallet_address, network from payout_accounts where org_id=$1", [orgId]);
+    const bad: [string, string][] = [
+      ["solana", OTHER_WALLET], ["solana", "x"], ["solana", WALLET.slice(0, 31)], ["solana", `${WALLET} `],
+      ["base", WALLET], ["ethereum", OTHER_WALLET.slice(0, -1)], ["ethereum", `0x${"0".repeat(40)}`], ["base", `0x${"g".repeat(40)}`],
+    ];
+    for (const [network, walletAddress] of bad) {
+      const res = await call("POST", "/v1/payout-account", apiKey, { method: "token", walletAddress, network });
+      expect([network, walletAddress, res.status, res.body.error?.code]).toEqual([network, walletAddress, 400, "bad_wallet"]);
+    }
+    const [after] = await db.query("select wallet_address, network from payout_accounts where org_id=$1", [orgId]);
+    expect(after).toEqual(before);
   });
 });

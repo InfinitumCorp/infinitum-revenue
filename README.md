@@ -113,7 +113,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `POST /v1/marketplace/assets/:id/licence` | Buy a licence for a permitted use |
 | `POST /v1/missions`, `GET /v1/marketplace/:product/missions` | Post / browse buyer-funded missions |
 | `POST /v1/missions/:id/submissions`, `POST /v1/submissions/:id/review`, `POST /v1/missions/:id/cancel` | Mission workflow |
-| `GET /v1/earnings`, `POST /v1/payout-account`, `POST /v1/payouts` | Contributor / partner earnings and payouts |
+| `GET /v1/earnings`, `POST /v1/payout-account`, `POST /v1/payouts` | Contributor / partner earnings and payouts. A token account needs a `walletAddress` well formed for its `network` (Solana: base58, 32 bytes; `ethereum` / `base`: `0x` + 40 hex, not the zero address; no EIP-55 checksum check), else 400 `bad_wallet` |
 | `GET /v1/admin/payouts/pending`, `POST /v1/admin/payouts/:id/sent`, `POST /v1/admin/payouts/:id/failed` | Operator: token payouts waiting to be sent on chain (wallet as requested); record the `txRef`, or fail it with a `reason` to return the earnings |
 | `POST /v1/referral-codes` | Create a partner code |
 | `GET /v1/engagements` | Client view of engagements and milestones |

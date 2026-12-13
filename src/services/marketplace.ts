@@ -14,6 +14,7 @@ import { PURPOSE as ATREST_PURPOSE } from "../crypto/atrest.js";
 import { getMarketplace, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
 import { ensureCustomerId, type Org } from "./billing.js";
 import { paymentFor } from "./refunds.js";
+import { isSolanaAddress } from "./drop.js";
 import type { PaymentProvider } from "../payments.js";
 
 const PURPOSE = "data_licensing";
@@ -261,10 +262,21 @@ export async function earningsBalance(db: Db, orgId: string) {
   return { availableCents: Number(r.available), pendingCents: Number(r.pending) };
 }
 
+/** Whether `address` is well formed for `network`. EVM addresses are checked for shape, not the EIP-55 checksum. */
+function isPayoutAddress(network: string, address: string) {
+  if (network === "solana") return isSolanaAddress(address);
+  // The zero address is a burn address: anything sent there is lost.
+  if (network === "ethereum" || network === "base") return /^0x[0-9a-fA-F]{40}$/.test(address) && !/^0x0{40}$/.test(address);
+  return false;
+}
+
 export async function setupPayoutAccount(ctx: Ctx, org: Org, a: { method: "bank" | "token"; walletAddress?: string; network?: string }) {
   if (a.method === "token") {
     if (!ctx.config.tokenPayoutsEnabled) fail(403, "token_payouts_disabled", "Token payouts are not enabled");
     if (!a.walletAddress || !["ethereum", "base", "solana"].includes(a.network ?? "")) fail(400, "bad_wallet", "walletAddress and network (ethereum|base|solana) are required");
+    // A token transfer cannot be recalled, so a mistyped or wrong-chain address is refused here.
+    if (!isPayoutAddress(a.network!, a.walletAddress!))
+      fail(400, "bad_wallet", `walletAddress is not a valid ${a.network} address`);
     // The wallet address is a financial identifier: inf512-sealed at rest.
     const sealedWallet = await atrestOf(ctx).sealText(ATREST_PURPOSE.payoutWallet, org.id, a.walletAddress);
     await ctx.db.query(`insert into payout_accounts (org_id, method, wallet_address, network) values ($1,'token',$2,$3)
