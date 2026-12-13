@@ -123,6 +123,27 @@ describe("usage, free tiers and prepaid credits", () => {
   });
 });
 
+describe("credit spending lock", () => {
+  it("takes an org-wide lock before reading the balance, so two meters can't spend the same credits", async () => {
+    const { apiKey, orgId } = await signup("TwoMeters");
+    const seen: string[] = [];
+    const spy = (d: Db): Db => ({ ...d,
+      query: <T>(q: string, p?: unknown[]) => {
+        if (q.includes("pg_advisory_xact_lock")) seen.push(`lock ${p?.[0]}`);
+        if (q.includes("sum(delta_cents)")) seen.push("balance");
+        return d.query<T>(q, p);
+      },
+      tx: (fn) => d.tx((t) => fn(spy(t))),
+    });
+    const spied = createApp({ ...ctx, db: spy(db) });
+    const res = await spied.request("/v1/usage", { method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ meter: "scalvs_agent_task", quantity: 100000, idempotencyKey: "lock1" }) });
+    expect(res.status).toBe(402);
+    expect(seen).toEqual([`lock ${orgId}:scalvs_agent_task`, `lock credits:${orgId}`, "balance"]);
+  });
+});
+
 describe("usage flush", () => {
   it("keeps reporting when a recorded meter has been retired from the catalog", async () => {
     const { orgId } = await signup("Flush", "individual");

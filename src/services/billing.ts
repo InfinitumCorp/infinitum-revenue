@@ -342,6 +342,10 @@ export async function recordUsage(ctx: Ctx, org: Org, a: { meter: string; quanti
         billedAs = "overage";
       } else {
         const charge = Math.ceil(cost);
+        // Credits are shared by every meter, but the lock above is per meter: without an
+        // org-wide one, concurrent calls on two meters both read the same balance and
+        // spend it twice. Always taken after the meter lock, so the two can't deadlock.
+        await db.query("select pg_advisory_xact_lock(hashtext($1))", [`credits:${org.id}`]);
         const balance = await creditBalance(db, org.id);
         if (balance < charge)
           fail(402, "quota_exceeded", `${meter.unit} allowance used (${included}). Upgrade the plan or add credits.`);
