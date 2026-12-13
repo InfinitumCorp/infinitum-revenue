@@ -311,3 +311,13 @@ create index if not exists signup_ips_ip_idx on signup_ips(ip_hash, created_at);
 export const DROP_OWNER_SCHEMA_SQL = String.raw`
 alter table drop_registrations add column if not exists owner_verified_at timestamptz;
 `;
+
+/**
+ * Genesis Drop replay guard (13 Dec 2026). The `issuedAt` of the newest signed
+ * request accepted for a wallet. A signed request must carry a strictly later
+ * `issuedAt`, so a captured signature can't be sent again inside its 10-minute
+ * window to roll the picks back. Its own migration so the applied ones stay untouched.
+ */
+export const DROP_PROOF_REPLAY_SCHEMA_SQL = String.raw`
+alter table drop_registrations add column if not exists owner_proof_at timestamptz;
+`;

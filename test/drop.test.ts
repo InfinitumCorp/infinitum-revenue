@@ -207,8 +207,9 @@ describe("wallet-owner signatures", () => {
     const claim = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FIRM"], ...k.prove(["FIRM"]) });
     expect(claim.status).toBe(200);
     expect(claim.body).toMatchObject({ picks: ["FIRM"], ownerVerified: true, position: first.body.position });
-    // Further signed changes are throttled like any other.
-    expect((await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["VEIL"], ...k.prove(["VEIL"]) })).status).toBe(429);
+    // Further signed changes (with a fresh, later proof) are throttled like any other.
+    const later = new Date(Date.now() + 1000).toISOString();
+    expect((await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["VEIL"], ...k.prove(["VEIL"], later) })).status).toBe(429);
   });
 
   it("claims a wallet whose picks already match by signing them", async () => {
@@ -217,5 +218,38 @@ describe("wallet-owner signatures", () => {
     const r = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FIRM"], ...k.prove(["FIRM"]) });
     expect(r.body.ownerVerified).toBe(true);
     expect((await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["VEIL"] })).status).toBe(403);
+  });
+
+  it("refuses to replay a signed request, so old picks can't be restored", async () => {
+    const k = keypair();
+    const t0 = Date.now();
+    const at = (s: number) => new Date(t0 + s * 1000).toISOString();
+    const oldProof = { wallet: k.address, picks: ["FIRM"], ...k.prove(["FIRM"], at(0)) };
+    expect((await call("POST", "/v1/drop/registrations", oldProof)).status).toBe(201);
+    // Exactly the same request again: rejected, even though nothing would change.
+    let r = await call("POST", "/v1/drop/registrations", oldProof, "198.51.100.9");
+    expect(r.status).toBe(401);
+    expect(r.body.error.code).toBe("replayed_signature");
+
+    // Owner moves to VEIL (first change after registering is free).
+    expect((await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["VEIL"], ...k.prove(["VEIL"], at(1)) })).status).toBe(200);
+    // Someone resends the captured FIRM proof to roll the picks back.
+    r = await call("POST", "/v1/drop/registrations", oldProof, "198.51.100.9");
+    expect(r.status).toBe(401);
+    expect(r.body.error.code).toBe("replayed_signature");
+    // A different valid proof signed earlier than the newest accepted one is also refused.
+    r = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FAB"], ...k.prove(["FAB"], at(0.5)) });
+    expect(r.body.error.code).toBe("replayed_signature");
+    expect((await call("GET", `/v1/drop/wallets/${k.address}`)).body.picks).toEqual(["VEIL"]);
+  });
+
+  it("consumes a proof used to claim a wallet with matching picks", async () => {
+    const k = keypair();
+    await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FIRM"] });
+    const claim = { wallet: k.address, picks: ["FIRM"], ...k.prove(["FIRM"]) };
+    expect((await call("POST", "/v1/drop/registrations", claim)).body.ownerVerified).toBe(true);
+    const again = await call("POST", "/v1/drop/registrations", claim);
+    expect(again.status).toBe(401);
+    expect(again.body.error.code).toBe("replayed_signature");
   });
 });

@@ -136,6 +136,15 @@ export async function lookup(db: Db, wallet: string) {
   return (await entry(db, wallet)) ?? fail(404, "not_registered", "This wallet isn't registered for the drop yet.");
 }
 
+/** The `issuedAt` (ms) of the newest signed request accepted for this wallet, if any. */
+async function lastProofAt(db: Db, wallet: string): Promise<number | null> {
+  const [r] = await db.query<{ t: string | Date | null }>("select owner_proof_at as t from drop_registrations where wallet = $1", [wallet]);
+  return r?.t == null ? null : new Date(r.t).getTime();
+}
+
+const replayed = (): never =>
+  fail(401, "replayed_signature", "This signed message was already used. Sign the change again with the wallet.");
+
 const ipHash = (ctx: Ctx, ip: string) => createHmac("sha256", ctx.config.adminApiKey || "infinitum-drop-dev").update(ip).digest("hex").slice(0, 32);
 
 /**
@@ -148,6 +157,12 @@ const ipHash = (ctx: Ctx, ip: string) => createHmac("sha256", ctx.config.adminAp
  * signature_required), so nobody else who knows the address can change its
  * picks. The first signed request on an unverified wallet also skips the
  * cooldown, so an owner can always take back a wallet someone else registered.
+ *
+ * Replay guard: each signed request must carry an `issuedAt` strictly later
+ * than the newest one already accepted for the wallet (owner_proof_at), so a
+ * captured signature can't be sent again to roll the picks back (401
+ * replayed_signature). The check is part of each conditional write, so it
+ * also holds under concurrent requests.
  */
 export async function register(ctx: Ctx, input: { wallet: string; picks: string[]; ip?: string; now?: Date; signature?: string; issuedAt?: string }) {
   const { db } = ctx;
@@ -160,24 +175,42 @@ export async function register(ctx: Ctx, input: { wallet: string; picks: string[
   if (!!input.signature !== !!input.issuedAt) fail(400, "incomplete_signature", "Send both signature and issuedAt, or neither.");
   const signed = !!input.signature;
   if (signed) await verifyDropProof(wallet, picks, { signature: input.signature!, issuedAt: input.issuedAt! }, now);
+  // Normalised so it compares exactly against the stored timestamptz.
+  const issued = signed ? new Date(Date.parse(input.issuedAt!)).toISOString() : null;
 
   const existing = await entry(db, wallet);
   if (existing) {
     if (existing.ownerVerified && !signed)
       fail(403, "signature_required", "This wallet's owner has locked its picks. Sign the change with the wallet.");
+    if (signed) {
+      const last = await lastProofAt(db, wallet);
+      if (last !== null && last >= Date.parse(issued!)) replayed();
+    }
     const claiming = signed && !existing.ownerVerified;
     if (samePicks(existing.picks, picks)) {
-      if (claiming) await db.query("update drop_registrations set owner_verified_at = now() where wallet = $1 and owner_verified_at is null", [wallet]);
+      if (!signed) return { ...existing, created: false };
+      // Nothing to change, but consume the proof so it can't be replayed later.
+      const [ok] = await db.query(
+        `update drop_registrations set owner_verified_at = coalesce(owner_verified_at, now()), owner_proof_at = $2::timestamptz
+          where wallet = $1 and (owner_proof_at is null or owner_proof_at < $2::timestamptz) returning wallet`, [wallet, issued]);
+      if (!ok) replayed();
       return { ...(claiming ? (await entry(db, wallet))! : existing), created: false };
     }
     // Atomic cooldown check: only one of several concurrent changes can win.
     // A first signed request (owner taking the wallet back) is not throttled.
     const [updated] = await db.query(
       `update drop_registrations set picks = $2, updated_at = now(),
-          owner_verified_at = case when $4::boolean then coalesce(owner_verified_at, now()) else owner_verified_at end
+          owner_verified_at = case when $4::boolean then coalesce(owner_verified_at, now()) else owner_verified_at end,
+          owner_proof_at = case when $4::boolean then $6::timestamptz else owner_proof_at end
         where wallet = $1 and ($4::boolean or owner_verified_at is null)
+          and (not $4::boolean or owner_proof_at is null or owner_proof_at < $6::timestamptz)
           and ($5::boolean or updated_at <= created_at or updated_at <= now() - make_interval(secs => $3::int))
-        returning wallet`, [wallet, picks, PICKS_UPDATE_COOLDOWN_SECONDS, signed, claiming]);
+        returning wallet`, [wallet, picks, PICKS_UPDATE_COOLDOWN_SECONDS, signed, claiming, issued]);
+    if (!updated && signed) {
+      // A concurrent request may have used a newer (or this same) proof first.
+      const last = await lastProofAt(db, wallet);
+      if (last !== null && last >= Date.parse(issued!)) replayed();
+    }
     if (!updated) fail(429, "too_many_updates", "This wallet's picks were changed a moment ago. Try again in a minute.");
     return { ...(await entry(db, wallet))!, created: false };
   }
@@ -189,16 +222,19 @@ export async function register(ctx: Ctx, input: { wallet: string; picks: string[
     if (Number(r?.n ?? 0) >= MAX_NEW_PER_IP_PER_DAY) fail(429, "too_many_wallets", "Too many wallets registered from this connection today. Try again tomorrow.");
   }
   const [inserted] = await db.query(
-    "insert into drop_registrations (wallet, picks, ip_hash, owner_verified_at) values ($1, $2, $3, case when $4::boolean then now() end) on conflict (wallet) do nothing returning wallet",
-    [wallet, picks, hash, signed]);
+    "insert into drop_registrations (wallet, picks, ip_hash, owner_verified_at, owner_proof_at) values ($1, $2, $3, case when $4::boolean then now() end, $5::timestamptz) on conflict (wallet) do nothing returning wallet",
+    [wallet, picks, hash, signed, issued]);
   // Another request may have registered the same wallet between the lookup and
   // the insert; keep the original place in line but apply this request's picks
   // (unless that wallet is owner-locked and this request is unsigned).
   if (!inserted) {
     const [u] = await db.query(
       `update drop_registrations set picks = $2, updated_at = now(),
-          owner_verified_at = case when $3::boolean then coalesce(owner_verified_at, now()) else owner_verified_at end
-        where wallet = $1 and ($3::boolean or owner_verified_at is null) returning wallet`, [wallet, picks, signed]);
+          owner_verified_at = case when $3::boolean then coalesce(owner_verified_at, now()) else owner_verified_at end,
+          owner_proof_at = case when $3::boolean then $4::timestamptz else owner_proof_at end
+        where wallet = $1 and ($3::boolean or owner_verified_at is null)
+          and (not $3::boolean or owner_proof_at is null or owner_proof_at < $4::timestamptz) returning wallet`, [wallet, picks, signed, issued]);
+    if (!u && signed) replayed();
     if (!u) fail(403, "signature_required", "This wallet's owner has locked its picks. Sign the change with the wallet.");
   }
   return { ...(await entry(db, wallet))!, created: !!inserted };
