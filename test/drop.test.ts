@@ -1,10 +1,10 @@
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { migrate, pgliteDb, type Db } from "../src/db.js";
 import { FakePayments } from "../src/payments.js";
 import type { Ctx } from "../src/context.js";
-import { isSolanaAddress, MAX_NEW_PER_IP_PER_DAY, register } from "../src/services/drop.js";
+import { base58Decode, dropProofMessage, isSolanaAddress, MAX_NEW_PER_IP_PER_DAY, PICKS_UPDATE_COOLDOWN_SECONDS, PROOF_MAX_AGE_SECONDS, register } from "../src/services/drop.js";
 
 const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 function b58(bytes: Uint8Array) {
@@ -100,6 +100,32 @@ describe("Genesis Drop", () => {
     expect((await call("POST", "/v1/drop/registrations", { wallet: wallet(), picks: ["FIRM"] }, "192.0.2.50")).status).toBe(201);
   });
 
+  it("throttles picks changes per wallet but lets identical re-sends through", async () => {
+    const w = wallet();
+    expect((await call("POST", "/v1/drop/registrations", { wallet: w, picks: ["FIRM"] })).status).toBe(201);
+    // First change after registering is free.
+    const first = await call("POST", "/v1/drop/registrations", { wallet: w, picks: ["VEIL"] });
+    expect(first.status).toBe(200);
+    expect(first.body.picks).toEqual(["VEIL"]);
+    // A second change inside the cooldown is refused and the picks stay put.
+    const second = await call("POST", "/v1/drop/registrations", { wallet: w, picks: ["FAB"] });
+    expect(second.status).toBe(429);
+    expect(second.body.error.code).toBe("too_many_updates");
+    expect((await call("GET", `/v1/drop/wallets/${w}`)).body.picks).toEqual(["VEIL"]);
+    // Re-sending the current picks is a no-op, not a throttled write.
+    const [{ updated_at: before }] = await db.query<{ updated_at: string }>("select updated_at::text from drop_registrations where wallet=$1", [w]);
+    const same = await call("POST", "/v1/drop/registrations", { wallet: w, picks: ["VEIL"] });
+    expect(same.status).toBe(200);
+    expect(same.body).toMatchObject({ picks: ["VEIL"], created: false, position: 1 });
+    const [{ updated_at: after }] = await db.query<{ updated_at: string }>("select updated_at::text from drop_registrations where wallet=$1", [w]);
+    expect(after).toBe(before);
+    // Once the cooldown has passed, the wallet can change again.
+    await db.query(`update drop_registrations set updated_at = now() - make_interval(secs => $2::int) where wallet=$1`, [w, PICKS_UPDATE_COOLDOWN_SECONDS + 1]);
+    const later = await call("POST", "/v1/drop/registrations", { wallet: w, picks: ["FAB", "CMLS"] });
+    expect(later.status).toBe(200);
+    expect(later.body.picks).toEqual(["FAB", "CMLS"]);
+  });
+
   it("closes at the snapshot", async () => {
     await expect(register(ctx, { wallet: wallet(), picks: ["FIRM"], now: new Date("2026-12-31T23:00:00Z") }))
       .rejects.toMatchObject({ status: 409, code: "drop_closed" });
@@ -108,5 +134,88 @@ describe("Genesis Drop", () => {
   it("allows CORS from infinitumcorporation.ai", async () => {
     const res = await app.request("/v1/drop", { headers: { origin: "https://infinitumcorporation.ai" } });
     expect(res.headers.get("access-control-allow-origin")).toBe("https://infinitumcorporation.ai");
+  });
+});
+
+/** A real ed25519 Solana-style keypair: base58 address plus a signer for drop proofs. */
+function keypair() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const raw = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+  const address = b58(raw);
+  const prove = (picks: string[], issuedAt = new Date().toISOString()) =>
+    ({ issuedAt, signature: b58(sign(null, Buffer.from(dropProofMessage(address, picks, issuedAt)), privateKey)) });
+  return { address, prove };
+}
+
+describe("wallet-owner signatures", () => {
+  it("round-trips base58 including leading zero bytes", () => {
+    const bytes = Uint8Array.from([0, 0, 7, 255, 1]);
+    expect([...base58Decode(b58(bytes))!]).toEqual([...bytes]);
+    expect(base58Decode("0OIl")).toBeNull();
+  });
+
+  it("signs the picks independent of order", () => {
+    expect(dropProofMessage("W", ["VEIL", "FIRM", "VEIL"], "t")).toBe("Infinitum Genesis Drop\nWallet: W\nPicks: FIRM,VEIL\nIssued: t");
+  });
+
+  it("locks a wallet registered with a valid signature against unsigned changes", async () => {
+    const k = keypair();
+    const r = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FIRM", "VEIL"], ...k.prove(["VEIL", "FIRM"]) });
+    expect(r.status).toBe(201);
+    expect(r.body.ownerVerified).toBe(true);
+
+    const hijack = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FAB"] }, "198.51.100.9");
+    expect(hijack.status).toBe(403);
+    expect(hijack.body.error.code).toBe("signature_required");
+    expect((await call("GET", `/v1/drop/wallets/${k.address}`)).body.picks.sort()).toEqual(["FIRM", "VEIL"]);
+
+    const own = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FAB"], ...k.prove(["FAB"]) });
+    expect(own.status).toBe(200);
+    expect(own.body.picks).toEqual(["FAB"]);
+  });
+
+  it("rejects a wrong, stale or partial signature without writing", async () => {
+    const k = keypair(), other = keypair();
+    // Signed by a different key.
+    let r = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FIRM"], ...other.prove(["FIRM"]) });
+    expect(r.status).toBe(401);
+    expect(r.body.error.code).toBe("bad_signature");
+    // Signature over different picks than the ones sent.
+    r = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FIRM"], ...k.prove(["VEIL"]) });
+    expect(r.status).toBe(401);
+    // Too old.
+    const old = new Date(Date.now() - (PROOF_MAX_AGE_SECONDS + 60) * 1000).toISOString();
+    r = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FIRM"], ...k.prove(["FIRM"], old) });
+    expect(r.status).toBe(401);
+    expect(r.body.error.code).toBe("stale_signature");
+    // Garbage signature of the right length class.
+    r = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FIRM"], issuedAt: new Date().toISOString(), signature: "1".repeat(88) });
+    expect(r.status).toBe(401);
+    // Only one half of the proof.
+    r = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FIRM"], issuedAt: new Date().toISOString() });
+    expect(r.status).toBe(400);
+    expect((await call("GET", `/v1/drop/wallets/${k.address}`)).status).toBe(404);
+  });
+
+  it("lets the owner take back a wallet someone else registered, even inside the cooldown, keeping its place", async () => {
+    const k = keypair();
+    const first = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FAB"] }, "198.51.100.9");
+    expect(first.body.ownerVerified).toBe(false);
+    expect((await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["SCLV"] }, "198.51.100.9")).status).toBe(200);
+    // Unsigned changes are now in the cooldown; a signed claim is not.
+    expect((await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["HRVST"] }, "198.51.100.9")).status).toBe(429);
+    const claim = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FIRM"], ...k.prove(["FIRM"]) });
+    expect(claim.status).toBe(200);
+    expect(claim.body).toMatchObject({ picks: ["FIRM"], ownerVerified: true, position: first.body.position });
+    // Further signed changes are throttled like any other.
+    expect((await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["VEIL"], ...k.prove(["VEIL"]) })).status).toBe(429);
+  });
+
+  it("claims a wallet whose picks already match by signing them", async () => {
+    const k = keypair();
+    await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FIRM"] });
+    const r = await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["FIRM"], ...k.prove(["FIRM"]) });
+    expect(r.body.ownerVerified).toBe(true);
+    expect((await call("POST", "/v1/drop/registrations", { wallet: k.address, picks: ["VEIL"] })).status).toBe(403);
   });
 });

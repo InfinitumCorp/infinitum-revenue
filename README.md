@@ -98,7 +98,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `GET /v1/catalog` | Plans, meters, hardware, marketplace terms, credit packs |
 | `POST /v1/signup` | Create an org (+ optional `referralCode`) → API key |
 | `GET /v1/drop` | Genesis Drop (public): dates, tiers with spots taken, tokens, total registered |
-| `POST /v1/drop/registrations` | Public. Register a Solana address (`wallet`, `picks`) → early-viewer number and tier; re-registering keeps the number. 5 new wallets per IP per day; closes at the snapshot |
+| `POST /v1/drop/registrations` | Public. Register a Solana address (`wallet`, `picks`) → early-viewer number and tier; re-registering keeps the number. 5 new wallets per IP per day; picks can change once a minute per wallet (429 `too_many_updates`), re-sending the same picks is a no-op; closes at the snapshot. Optional owner proof: `signature` (base58 ed25519 by the wallet over `Infinitum Genesis Drop\nWallet: <wallet>\nPicks: <sorted,comma-joined>\nIssued: <issuedAt>`) plus `issuedAt` (ISO, within 10 min). A signed request marks the wallet `ownerVerified`; after that unsigned changes get 403 `signature_required`, and a bad or stale proof gets 401 |
 | `GET /v1/drop/wallets/:wallet` | Public. A registered wallet's number, tier and picks |
 | `POST /v1/me/org` | Rename the org or switch it between `individual` and `business` (needed for business-only plans) |
 | `GET /v1/me/entitlements` | Plan, features, allowance used per product, credit balance |

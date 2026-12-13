@@ -301,3 +301,13 @@ create table if not exists signup_ips (
 );
 create index if not exists signup_ips_ip_idx on signup_ips(ip_hash, created_at);
 `;
+
+/**
+ * Genesis Drop owner proof. Set when a registration or picks change carried a
+ * valid ed25519 signature from the wallet's own key; from then on the wallet's
+ * picks can only be changed by signed requests. Its own migration so the
+ * applied ones stay untouched.
+ */
+export const DROP_OWNER_SCHEMA_SQL = String.raw`
+alter table drop_registrations add column if not exists owner_verified_at timestamptz;
+`;
