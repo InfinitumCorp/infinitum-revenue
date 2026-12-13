@@ -39,6 +39,17 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
     return c.json({ error: { code: "internal", message: "Internal error" } }, 500);
   });
 
+  // Baseline response headers, errors included. API answers can carry API keys, checkout links and
+  // wallet addresses, so nothing under /v1 may be cached except the public catalogue.
+  app.use("*", async (c, next) => {
+    await next();
+    c.header("x-content-type-options", "nosniff");
+    c.header("x-frame-options", "DENY");
+    c.header("referrer-policy", "no-referrer");
+    c.header("strict-transport-security", "max-age=31536000");
+    if (c.req.path.startsWith("/v1/") && c.req.path !== "/v1/catalog") c.header("cache-control", "no-store");
+  });
+
   // DoS hardening: refuse oversized bodies before any handler buffers or parses them.
   app.use("*", bodyLimit({
     maxSize: MAX_BODY_BYTES,
