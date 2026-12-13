@@ -21,7 +21,7 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
         if (e.purpose === "credits") await applyCreditTopup(db, e.orgId, e.ref, e.sessionId);
         else if (e.purpose === "order") await markOrderCheckoutPaid(db, e.ref);
         else if (e.purpose === "licence") await activateLicence(db, ctx.pay, e.ref);
-        else if (e.purpose === "mission") await fundMission(db, e.ref);
+        else if (e.purpose === "mission") await fundMission(db, ctx.pay, e.ref);
         break;
       case "invoice.paid": {
         if (e.metadata.milestone_id) await markMilestonePaid(db, e.metadata.milestone_id);

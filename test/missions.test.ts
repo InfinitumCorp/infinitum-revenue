@@ -4,12 +4,13 @@ import { migrate, pgliteDb, type Db } from "../src/db.js";
 import { FakePayments } from "../src/payments.js";
 import type { Ctx } from "../src/context.js";
 
-let db: Db, app: ReturnType<typeof createApp>;
+let db: Db, app: ReturnType<typeof createApp>, pay: FakePayments;
 
 beforeEach(async () => {
   db = await pgliteDb();
   await migrate(db);
-  const ctx: Ctx = { db, pay: new FakePayments(), config: { publicUrl: "https://infinitum.test", adminApiKey: "a".repeat(40), tokenPayoutsEnabled: false } };
+  pay = new FakePayments();
+  const ctx: Ctx = { db, pay, config: { publicUrl: "https://infinitum.test", adminApiKey: "a".repeat(40), tokenPayoutsEnabled: false } };
   app = createApp(ctx);
 });
 
@@ -87,5 +88,51 @@ describe("mission submission review", () => {
     const [m] = await db.query("select slots_filled from missions where id=$1", [missionId]);
     expect(m!.slots_filled).toBe(1);
     expect(await db.query("select id from asset_licences")).toHaveLength(1);
+  });
+});
+
+const refundCalls = () => pay.calls.filter((c) => c.op === "refund");
+const missionStatus = async (id: string) => (await db.query("select status from missions where id=$1", [id]))[0]!.status;
+
+describe("mission payments and refunds", () => {
+  const completed = (eventId: string, missionId: string, orgId: string) => call("POST", "/v1/webhooks/payments", undefined,
+    { eventId, kind: "checkout.completed", sessionId: "cs_late", paymentIntentId: "pi_late", purpose: "mission", ref: missionId, orgId, amountCents: 1800 });
+
+  it("refunds in full, once, a payment that arrives after the mission was cancelled", async () => {
+    const buyer = await signup("City", "government");
+    const m = await call("POST", "/v1/missions", buyer.apiKey, { product: "hrvst", title: "Ramps", brief: "Photograph ramps",
+      permittedUse: "accessibility_mapping", rewardCents: 1500, slots: 1 });
+    const c = await call("POST", `/v1/missions/${m.body.missionId}/cancel`, buyer.apiKey);
+    expect(c.body.refundDueCents).toBe(0);
+
+    await completed("evt_late", m.body.missionId, buyer.orgId);
+    await completed("evt_late", m.body.missionId, buyer.orgId);
+
+    expect(await missionStatus(m.body.missionId)).toBe("cancelled");
+    expect(refundCalls()).toHaveLength(1);
+    expect(refundCalls()[0]!.args).toMatchObject({ paymentIntentId: "pi_late", amountCents: 1800,
+      idempotencyKey: `mission_unfunded_${m.body.missionId}` });
+    expect(await db.query("select id from audit_log where action='mission.refused'")).toHaveLength(1);
+  });
+
+  it("cancels an open mission when its payment is fully refunded, but not on a partial refund", async () => {
+    const { missionId, review } = await submitted();
+    const refund = (eventId: string, amountCents: number) => call("POST", "/v1/webhooks/payments", undefined,
+      { eventId, kind: "charge.refunded", paymentIntentId: "pi_mission", amountCents });
+
+    await refund("evt_part", 100);
+    expect(await missionStatus(missionId)).toBe("open");
+    await refund("evt_full", 3600);
+    expect(await missionStatus(missionId)).toBe("cancelled");
+
+    expect((await review(true)).body.error.code).toBe("mission_unavailable");
+    await expectUntouched(missionId);
+  });
+
+  it("records a refund that matches no payment in the audit log", async () => {
+    const r = await call("POST", "/v1/webhooks/payments", undefined,
+      { eventId: "evt_orphan", kind: "charge.refunded", paymentIntentId: "pi_unknown", amountCents: 500 });
+    expect(r.body.refund).toMatchObject({ applied: false, reason: "unmatched" });
+    expect(await db.query("select id from audit_log where action='refund.unmatched'")).toHaveLength(1);
   });
 });

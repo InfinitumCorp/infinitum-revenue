@@ -144,8 +144,26 @@ export async function createMission(ctx: Ctx, buyer: Org, a: {
   return { missionId: id, budgetCents: budget, feeCents: fee, checkoutUrl: session.url };
 }
 
-export const fundMission = (db: Db, missionId: string) =>
-  db.query("update missions set status='open' where id=$1 and status='pending_funding'", [missionId]);
+/**
+ * Opens a paid mission. A buyer can cancel while the Checkout session is still payable; a payment that
+ * arrives after that is refunded in full. Must run inside the webhook tx, after the payment is recorded.
+ */
+export async function fundMission(db: Db, pay: Pick<PaymentProvider, "refund">, missionId: string) {
+  // Row lock so this cannot interleave with cancelMission.
+  const [m] = await db.query("select * from missions where id=$1 for update", [missionId]);
+  if (m?.status === "pending_funding") {
+    await db.query("update missions set status='open' where id=$1", [m.id]);
+    return { status: "open" as const };
+  }
+  if (m?.status !== "cancelled") return { status: "ignored" as const };
+  const payment = await paymentFor(db, "mission", m.id);
+  // refundId is null only when the original payment cannot be matched; the refund then has to be issued manually.
+  const refundId = payment
+    ? (await pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: Number(payment.amount_cents), idempotencyKey: `mission_unfunded_${m.id}` })).id
+    : null;
+  await audit(db, m.buyer_org_id, "payments", "mission.refused", { missionId: m.id, reason: "cancelled_before_payment", refundId });
+  return { status: "refused" as const, refundId };
+}
 
 export const openMissions = (db: Db, product: string) =>
   db.query(`select id, product, title, brief, permitted_use, reward_cents, slots, slots_filled from missions
