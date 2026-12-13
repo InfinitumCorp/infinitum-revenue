@@ -89,6 +89,19 @@ describe("usage, free tiers and prepaid credits", () => {
     expect(ent.body.credits_cents).toBe(2480);
   });
 
+  it("refuses an idempotency key reused for a different quantity or meter, recording nothing", async () => {
+    const { apiKey, orgId } = await signup("Reuse", "individual");
+    const first = { meter: "scalvs_agent_task", quantity: 2.5, idempotencyKey: "same" };
+    expect((await call("POST", "/v1/usage", apiKey, first)).status).toBe(200);
+    expect((await call("POST", "/v1/usage", apiKey, first)).body.replay).toBe(true);
+    for (const change of [{ quantity: 3 }, { meter: "cndctr_execution_credit" }]) {
+      const res = await call("POST", "/v1/usage", apiKey, { ...first, ...change });
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe("idempotency_key_reused");
+    }
+    expect((await db.query<{ n: number }>("select count(*)::int as n from usage_events where org_id=$1", [orgId]))[0].n).toBe(1);
+  });
+
   it("adopts the event a concurrent request inserted instead of charging a second time", async () => {
     const { apiKey, orgId } = await signup("Race", "individual");
     const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_25" });

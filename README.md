@@ -104,7 +104,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `GET /v1/me/entitlements` | Plan, features, allowance used per product, credit balance |
 | `POST /v1/subscriptions/checkout` | Checkout URL for a plan (`planId`, `quantity` for seats) |
 | `POST /v1/billing/portal` | Stripe customer portal (upgrade, cancel, payment method) |
-| `POST /v1/usage` | Record usage (`meter`, `quantity`, `idempotencyKey`) → included / overage / credits, or 402 |
+| `POST /v1/usage` | Record usage (`meter`, `quantity`, `idempotencyKey`) → included / overage / credits, or 402. Retrying a key replays the first result (`replay: true`); the same key with a different meter or quantity gets 409 `idempotency_key_reused` |
 | `POST /v1/credits/checkout` | Buy a prepaid credit pack |
 | `POST /v1/orders`, `GET /v1/orders` | Hardware order (full payment or deposit) |
 | `POST /v1/consents`, `DELETE /v1/consents/:product` | Grant / withdraw data-licensing consent |
