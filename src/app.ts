@@ -163,7 +163,8 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   app.get("/v1/drop", async (c) => c.json(await drop.dropStatus(db)));
   app.get("/v1/drop/wallets/:wallet", async (c) => c.json(await drop.lookup(db, c.req.param("wallet"))));
   app.post("/v1/drop/registrations", async (c) => {
-    const b = await body(c, z.object({ wallet: z.string().min(32).max(44), picks: z.array(z.enum(drop.TICKERS)).min(1).max(drop.TICKERS.length) }));
+    const b = await body(c, z.object({ wallet: z.string().min(32).max(44), picks: z.array(z.enum(drop.TICKERS)).min(1).max(drop.TICKERS.length),
+      signature: z.string().min(64).max(100).optional(), issuedAt: z.string().max(40).optional() }));
     const ip = c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
     const r = await drop.register(ctx, { ...b, ip });
     return c.json(r, r.created ? 201 : 200);

@@ -48,15 +48,53 @@ const samePicks = (a: string[], b: string[]) => a.length === b.length && [...a].
 
 const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
+/** Decodes base58 (Bitcoin/Solana alphabet); null on any character outside it. */
+export function base58Decode(s: string): Uint8Array<ArrayBuffer> | null {
+  if (!/^[1-9A-HJ-NP-Za-km-z]*$/.test(s)) return null;
+  let n = 0n;
+  for (const ch of s) n = n * 58n + BigInt(B58.indexOf(ch));
+  const body: number[] = [];
+  for (let x = n; x > 0n; x >>= 8n) body.unshift(Number(x & 0xffn));
+  let zeros = 0;
+  for (const ch of s) { if (ch === "1") zeros++; else break; }
+  return Uint8Array.from([...new Array(zeros).fill(0), ...body]);
+}
+
 /** True when `s` is base58 that decodes to exactly 32 bytes (a Solana public key). */
 export function isSolanaAddress(s: string): boolean {
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s)) return false;
-  let n = 0n;
-  for (const ch of s) n = n * 58n + BigInt(B58.indexOf(ch));
-  let bytes = 0;
-  for (let x = n; x > 0n; x >>= 8n) bytes++;
-  for (const ch of s) { if (ch === "1") bytes++; else break; }
-  return bytes === 32;
+  return base58Decode(s)?.length === 32;
+}
+
+/** How far `issuedAt` in a signed picks message may be from server time. */
+export const PROOF_MAX_AGE_SECONDS = 600;
+
+/**
+ * The exact text a wallet signs (Solana `signMessage`, UTF-8) to prove it owns
+ * the address. Picks are sorted so the order the user clicked them in does not matter.
+ */
+export function dropProofMessage(wallet: string, picks: string[], issuedAt: string): string {
+  return ["Infinitum Genesis Drop", `Wallet: ${wallet}`, `Picks: ${[...new Set(picks)].sort().join(",")}`, `Issued: ${issuedAt}`].join("\n");
+}
+
+/**
+ * Checks an ed25519 signature (base58, 64 bytes) by `wallet` over
+ * dropProofMessage(). Fails with 401 when it is stale, malformed or wrong.
+ */
+export async function verifyDropProof(wallet: string, picks: string[], proof: { signature: string; issuedAt: string }, now: Date): Promise<void> {
+  const issued = Date.parse(proof.issuedAt);
+  if (!Number.isFinite(issued) || Math.abs(now.getTime() - issued) > PROOF_MAX_AGE_SECONDS * 1000)
+    fail(401, "stale_signature", "The signed message is too old or its time is wrong. Sign again.");
+  const sig = base58Decode(proof.signature);
+  const key = base58Decode(wallet);
+  let ok = false;
+  if (sig?.length === 64 && key?.length === 32) {
+    try {
+      const pub = await crypto.subtle.importKey("raw", key, { name: "Ed25519" }, false, ["verify"]);
+      ok = await crypto.subtle.verify({ name: "Ed25519" }, pub, sig, new TextEncoder().encode(dropProofMessage(wallet, picks, proof.issuedAt)));
+    } catch { ok = false; }
+  }
+  if (!ok) fail(401, "bad_signature", "The signature doesn't match this wallet and picks.");
 }
 
 export function tierFor(position: number) {
@@ -83,14 +121,14 @@ export async function dropStatus(db: Db, now = new Date()) {
 }
 
 async function entry(db: Db, wallet: string) {
-  const [row] = await db.query<{ wallet: string; picks: string[]; created_at: string; position: string }>(
-    `select r.wallet, r.picks, r.created_at,
+  const [row] = await db.query<{ wallet: string; picks: string[]; created_at: string; position: string; owner_verified_at: string | null }>(
+    `select r.wallet, r.picks, r.created_at, r.owner_verified_at,
        (select count(*) from drop_registrations x where x.seq <= r.seq)::text as position
      from drop_registrations r where r.wallet = $1`, [wallet]);
   if (!row) return null;
   const position = Number(row.position);
   const tier = tierFor(position);
-  return { wallet: row.wallet, picks: row.picks, position, tier: { id: tier.id, name: tier.name, multiplier: tier.multiplier }, registeredAt: row.created_at };
+  return { wallet: row.wallet, picks: row.picks, position, tier: { id: tier.id, name: tier.name, multiplier: tier.multiplier }, registeredAt: row.created_at, ownerVerified: row.owner_verified_at !== null };
 }
 
 export async function lookup(db: Db, wallet: string) {
@@ -103,8 +141,15 @@ const ipHash = (ctx: Ctx, ip: string) => createHmac("sha256", ctx.config.adminAp
 /**
  * Register a wallet, or update its picks. Re-registering keeps the original
  * place in line. Closed after the snapshot.
+ *
+ * Optional owner proof: a request may carry `signature` + `issuedAt`, an
+ * ed25519 signature by the wallet over dropProofMessage(). A valid proof marks
+ * the wallet owner-verified; from then on unsigned changes are refused (403
+ * signature_required), so nobody else who knows the address can change its
+ * picks. The first signed request on an unverified wallet also skips the
+ * cooldown, so an owner can always take back a wallet someone else registered.
  */
-export async function register(ctx: Ctx, input: { wallet: string; picks: string[]; ip?: string; now?: Date }) {
+export async function register(ctx: Ctx, input: { wallet: string; picks: string[]; ip?: string; now?: Date; signature?: string; issuedAt?: string }) {
   const { db } = ctx;
   const now = input.now ?? new Date();
   if (now >= new Date(DROP.snapshotAt)) fail(409, "drop_closed", "Registration closed at the snapshot on 31 Dec 2026, 23:00 UTC.");
@@ -112,15 +157,27 @@ export async function register(ctx: Ctx, input: { wallet: string; picks: string[
   if (!isSolanaAddress(wallet)) fail(400, "invalid_wallet", "That isn't a Solana address. It should be 32 to 44 base58 characters.");
   const picks = [...new Set(input.picks)].filter((p) => (TICKERS as string[]).includes(p));
   if (!picks.length) fail(400, "no_tokens", "Pick at least one token.");
+  if (!!input.signature !== !!input.issuedAt) fail(400, "incomplete_signature", "Send both signature and issuedAt, or neither.");
+  const signed = !!input.signature;
+  if (signed) await verifyDropProof(wallet, picks, { signature: input.signature!, issuedAt: input.issuedAt! }, now);
 
   const existing = await entry(db, wallet);
   if (existing) {
-    if (samePicks(existing.picks, picks)) return { ...existing, created: false };
+    if (existing.ownerVerified && !signed)
+      fail(403, "signature_required", "This wallet's owner has locked its picks. Sign the change with the wallet.");
+    const claiming = signed && !existing.ownerVerified;
+    if (samePicks(existing.picks, picks)) {
+      if (claiming) await db.query("update drop_registrations set owner_verified_at = now() where wallet = $1 and owner_verified_at is null", [wallet]);
+      return { ...(claiming ? (await entry(db, wallet))! : existing), created: false };
+    }
     // Atomic cooldown check: only one of several concurrent changes can win.
+    // A first signed request (owner taking the wallet back) is not throttled.
     const [updated] = await db.query(
-      `update drop_registrations set picks = $2, updated_at = now()
-        where wallet = $1 and (updated_at <= created_at or updated_at <= now() - make_interval(secs => $3::int))
-        returning wallet`, [wallet, picks, PICKS_UPDATE_COOLDOWN_SECONDS]);
+      `update drop_registrations set picks = $2, updated_at = now(),
+          owner_verified_at = case when $4::boolean then coalesce(owner_verified_at, now()) else owner_verified_at end
+        where wallet = $1 and ($4::boolean or owner_verified_at is null)
+          and ($5::boolean or updated_at <= created_at or updated_at <= now() - make_interval(secs => $3::int))
+        returning wallet`, [wallet, picks, PICKS_UPDATE_COOLDOWN_SECONDS, signed, claiming]);
     if (!updated) fail(429, "too_many_updates", "This wallet's picks were changed a moment ago. Try again in a minute.");
     return { ...(await entry(db, wallet))!, created: false };
   }
@@ -132,10 +189,17 @@ export async function register(ctx: Ctx, input: { wallet: string; picks: string[
     if (Number(r?.n ?? 0) >= MAX_NEW_PER_IP_PER_DAY) fail(429, "too_many_wallets", "Too many wallets registered from this connection today. Try again tomorrow.");
   }
   const [inserted] = await db.query(
-    "insert into drop_registrations (wallet, picks, ip_hash) values ($1, $2, $3) on conflict (wallet) do nothing returning wallet",
-    [wallet, picks, hash]);
+    "insert into drop_registrations (wallet, picks, ip_hash, owner_verified_at) values ($1, $2, $3, case when $4::boolean then now() end) on conflict (wallet) do nothing returning wallet",
+    [wallet, picks, hash, signed]);
   // Another request may have registered the same wallet between the lookup and
-  // the insert; keep the original place in line but apply this request's picks.
-  if (!inserted) await db.query("update drop_registrations set picks = $2, updated_at = now() where wallet = $1", [wallet, picks]);
+  // the insert; keep the original place in line but apply this request's picks
+  // (unless that wallet is owner-locked and this request is unsigned).
+  if (!inserted) {
+    const [u] = await db.query(
+      `update drop_registrations set picks = $2, updated_at = now(),
+          owner_verified_at = case when $3::boolean then coalesce(owner_verified_at, now()) else owner_verified_at end
+        where wallet = $1 and ($3::boolean or owner_verified_at is null) returning wallet`, [wallet, picks, signed]);
+    if (!u) fail(403, "signature_required", "This wallet's owner has locked its picks. Sign the change with the wallet.");
+  }
   return { ...(await entry(db, wallet))!, created: !!inserted };
 }
