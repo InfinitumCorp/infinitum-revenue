@@ -84,7 +84,7 @@ const activeApiKeys = async (db: Db, orgId: string) => {
 };
 
 /** The org's keys, newest first, without hashes. `current` marks the key that made this request. */
-export async function listApiKeys(db: Db, orgId: string, presented: string) {
+export async function listApiKeys(db: Db, orgId: string, presented = "") {
   const rows = await db.query(`select id, created_at, revoked_at, key_hash from api_keys where org_id=$1
     order by (revoked_at is null) desc, created_at desc, id limit 100`, [orgId]);
   const current = hashKey(presented);
@@ -119,6 +119,31 @@ export async function revokeApiKey(db: Db, orgId: string, keyId: string) {
       await audit(tx, orgId, "customer", "api_key.revoked", { keyId: k.id });
     }
     return { id: k.id, revoked: true };
+  });
+}
+
+/**
+ * Operator incident response: revokes one key, or every active key when `keyId` is omitted.
+ * An org with no Cumulus ID link can't sign in once its last key is gone, so that needs `lockOut`.
+ * No replacement key is issued.
+ */
+export async function adminRevokeApiKeys(db: Db, orgId: string, a: { reason: string; keyId?: string; lockOut?: boolean }) {
+  await getOrg(db, orgId);
+  return db.tx(async (tx) => {
+    await lockApiKeys(tx, orgId);
+    const keys = await tx.query<{ id: string; revoked_at: unknown }>("select id, revoked_at from api_keys where org_id=$1", [orgId]);
+    const target = a.keyId ? keys.filter((k) => k.id === a.keyId) : keys;
+    if (a.keyId && !target.length) fail(404, "api_key_not_found", "API key not found");
+    const revoking = target.filter((k) => !k.revoked_at).map((k) => k.id);
+    const remaining = keys.filter((k) => !k.revoked_at).length - revoking.length;
+    const [linked] = await tx.query("select 1 as ok from cid_links where org_id=$1", [orgId]);
+    if (revoking.length && !remaining && !linked && !a.lockOut)
+      fail(409, "would_lock_out", "This leaves the organisation no way to sign in. Send lockOut: true to do it anyway.");
+    for (const id of revoking) {
+      await tx.query("update api_keys set revoked_at=now() where id=$1", [id]);
+      await audit(tx, orgId, "admin", "api_key.revoked", { keyId: id, reason: a.reason });
+    }
+    return { revoked: revoking, activeKeys: remaining, cumulusIdLinked: Boolean(linked) };
   });
 }
 

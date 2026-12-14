@@ -204,6 +204,17 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json(await billing.recordUsage(ctx, org, await body(c, usageBody)));
   });
 
+  // A leaked or stolen key the org can't (or won't) revoke itself.
+  admin.get("/orgs/:id/api-keys", async (c) => {
+    const org = await billing.getOrg(db, c.req.param("id"));
+    return c.json(await billing.listApiKeys(db, org.id));
+  });
+  admin.post("/orgs/:id/api-keys/revoke", async (c) => {
+    const b = await body(c, z.object({ reason: z.string().trim().min(1).max(500), keyId: z.string().min(1).max(100).optional(),
+      lockOut: z.boolean().optional() }));
+    return c.json(await billing.adminRevokeApiKeys(db, c.req.param("id"), b));
+  });
+
   admin.post("/engagements", async (c) => {
     const b = await body(c, z.object({ orgId: z.string(), practice: z.string(), title: z.string().min(1), confidential: z.boolean().optional(),
       milestones: z.array(z.object({ title: z.string().min(1), amountCents: z.number().int(), dueDays: z.number().int().min(0).max(120).optional() })).min(1) }));

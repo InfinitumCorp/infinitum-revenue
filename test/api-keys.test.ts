@@ -84,4 +84,46 @@ describe("API keys", () => {
     expect((await call("DELETE", `/v1/api-keys/${created.body.id}`, "h.cidtoken.s")).status).toBe(200);
     expect(await works(created.body.apiKey)).toBe(false);
   });
+
+  it("lets the operator revoke every key, but locks an org out only when asked to", async () => {
+    const admin = "a".repeat(40);
+    const a = await signup("Acme"), b = await signup("Other");
+    const second = (await call("POST", "/v1/api-keys", a.apiKey)).body;
+    const path = `/v1/admin/orgs/${a.orgId}/api-keys`;
+
+    expect((await call("GET", path, a.apiKey)).status).toBe(401);
+    expect((await call("POST", `${path}/revoke`, a.apiKey, {}, { reason: "leak", lockOut: true })).status).toBe(401);
+    const list = (await call("GET", path, admin)).body as any[];
+    expect(list).toHaveLength(2);
+    expect(Object.keys(list[0]).sort()).toEqual(["createdAt", "current", "id", "revokedAt"]);
+    expect((await call("POST", `${path}/revoke`, admin, {}, {})).status).toBe(400); // reason is required
+
+    const one = await call("POST", `${path}/revoke`, admin, {}, { reason: "leak", keyId: second.id });
+    expect(one.body).toEqual({ revoked: [second.id], activeKeys: 1, cumulusIdLinked: false });
+    expect(await works(second.apiKey)).toBe(false);
+
+    const refused = await call("POST", `${path}/revoke`, admin, {}, { reason: "leak" });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe("would_lock_out");
+    expect(await works(a.apiKey)).toBe(true);
+
+    const all = await call("POST", `${path}/revoke`, admin, {}, { reason: "leak", lockOut: true });
+    expect(all.body.revoked).toHaveLength(1);
+    expect(all.body.activeKeys).toBe(0);
+    expect(await works(a.apiKey)).toBe(false);
+    expect(await works(b.apiKey)).toBe(true);
+    const log = await db.query("select actor from audit_log where org_id=$1 and action='api_key.revoked'", [a.orgId]);
+    expect(log.map((r) => r.actor)).toEqual(["admin", "admin"]);
+  });
+
+  it("operator revoke stays within the named org", async () => {
+    const admin = "a".repeat(40);
+    const a = await signup("Acme"), b = await signup("Other");
+    const [theirs] = (await call("GET", "/v1/api-keys", b.apiKey)).body;
+    const r = await call("POST", `/v1/admin/orgs/${a.orgId}/api-keys/revoke`, admin, {}, { reason: "x", keyId: theirs.id, lockOut: true });
+    expect(r.status).toBe(404);
+    expect(await works(b.apiKey)).toBe(true);
+    expect((await call("GET", "/v1/admin/orgs/org_nope/api-keys", admin)).status).toBe(404);
+    expect((await call("POST", "/v1/admin/orgs/org_nope/api-keys/revoke", admin, {}, { reason: "x" })).status).toBe(404);
+  });
 });
