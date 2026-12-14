@@ -13,6 +13,14 @@ export interface Org {
 
 const hashKey = (k: string) => createHash("sha256").update(k).digest("hex");
 
+/** Stores only the hash: the returned key cannot be shown again. */
+async function insertApiKey(db: Db, orgId: string) {
+  const id = newId("key");
+  const apiKey = `ik_${randomBytes(24).toString("base64url")}`;
+  await db.query("insert into api_keys (id, org_id, key_hash, role) values ($1,$2,$3,'admin')", [id, orgId, hashKey(apiKey)]);
+  return { id, apiKey };
+}
+
 /** Most orgs one client IP may create through public signup in 24 hours. */
 export const MAX_SIGNUPS_PER_IP_PER_DAY = 10;
 
@@ -38,8 +46,7 @@ export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kin
       const [code] = await db.query("select code, owner_org_id from referral_codes where code=$1", [a.referralCode.trim().toUpperCase()]);
       if (code) await db.query("insert into referral_attributions (org_id, code) values ($1,$2)", [id, code.code]);
     }
-    const apiKey = `ik_${randomBytes(24).toString("base64url")}`;
-    await db.query("insert into api_keys (id, org_id, key_hash, role) values ($1,$2,$3,'admin')", [newId("key"), id, hashKey(apiKey)]);
+    const { apiKey } = await insertApiKey(db, id);
     if (ipHash) await db.query("insert into signup_ips (org_id, ip_hash) values ($1,$2)", [id, ipHash]);
     await audit(db, id, "system", "org.created", { kind: a.kind });
     return { orgId: id, apiKey };
@@ -61,6 +68,83 @@ export async function orgForApiKey(db: Db, key: string): Promise<Org | null> {
   const [row] = await db.query<Org>(
     `select o.* from api_keys k join orgs o on o.id=k.org_id where k.key_hash=$1 and k.revoked_at is null`, [hashKey(key)]);
   return row ?? null;
+}
+
+// ------------------------------------------------------------- API key management
+
+/** Most unrevoked API keys one org can hold. */
+export const MAX_ACTIVE_API_KEYS = 10;
+
+/** Serialises key changes per org, so parallel requests can't pass the cap or revoke every key. */
+const lockApiKeys = (db: Db, orgId: string) => db.query("select pg_advisory_xact_lock(hashtext($1))", [`apikeys:${orgId}`]);
+
+const activeApiKeys = async (db: Db, orgId: string) => {
+  const [r] = await db.query<{ n: string }>("select count(*)::text as n from api_keys where org_id=$1 and revoked_at is null", [orgId]);
+  return Number(r?.n ?? 0);
+};
+
+/** The org's keys, newest first, without hashes. `current` marks the key that made this request. */
+export async function listApiKeys(db: Db, orgId: string, presented = "") {
+  const rows = await db.query(`select id, created_at, revoked_at, key_hash from api_keys where org_id=$1
+    order by (revoked_at is null) desc, created_at desc, id limit 100`, [orgId]);
+  const current = hashKey(presented);
+  return rows.map((r) => ({ id: r.id, createdAt: r.created_at, revokedAt: r.revoked_at, current: r.key_hash === current }));
+}
+
+export async function createApiKey(db: Db, orgId: string) {
+  return db.tx(async (tx) => {
+    await lockApiKeys(tx, orgId);
+    if (await activeApiKeys(tx, orgId) >= MAX_ACTIVE_API_KEYS)
+      fail(409, "too_many_api_keys", `An organisation can hold ${MAX_ACTIVE_API_KEYS} active API keys. Revoke one first.`);
+    const key = await insertApiKey(tx, orgId);
+    await audit(tx, orgId, "customer", "api_key.created", { keyId: key.id });
+    return key;
+  });
+}
+
+/**
+ * Revokes a key at once. Repeating it is a no-op. The last active key is kept unless the org is
+ * linked to a Cumulus ID, since nothing else could sign in to it afterwards.
+ */
+export async function revokeApiKey(db: Db, orgId: string, keyId: string) {
+  return db.tx(async (tx) => {
+    await lockApiKeys(tx, orgId);
+    const [k] = await tx.query("select id, revoked_at from api_keys where id=$1 and org_id=$2", [keyId, orgId]);
+    if (!k) fail(404, "api_key_not_found", "API key not found");
+    if (!k.revoked_at) {
+      const [linked] = await tx.query("select 1 as ok from cid_links where org_id=$1", [orgId]);
+      if (!linked && await activeApiKeys(tx, orgId) <= 1)
+        fail(409, "last_api_key", "Create a new API key before revoking the last one");
+      await tx.query("update api_keys set revoked_at=now() where id=$1", [k.id]);
+      await audit(tx, orgId, "customer", "api_key.revoked", { keyId: k.id });
+    }
+    return { id: k.id, revoked: true };
+  });
+}
+
+/**
+ * Operator incident response: revokes one key, or every active key when `keyId` is omitted.
+ * An org with no Cumulus ID link can't sign in once its last key is gone, so that needs `lockOut`.
+ * No replacement key is issued.
+ */
+export async function adminRevokeApiKeys(db: Db, orgId: string, a: { reason: string; keyId?: string; lockOut?: boolean }) {
+  await getOrg(db, orgId);
+  return db.tx(async (tx) => {
+    await lockApiKeys(tx, orgId);
+    const keys = await tx.query<{ id: string; revoked_at: unknown }>("select id, revoked_at from api_keys where org_id=$1", [orgId]);
+    const target = a.keyId ? keys.filter((k) => k.id === a.keyId) : keys;
+    if (a.keyId && !target.length) fail(404, "api_key_not_found", "API key not found");
+    const revoking = target.filter((k) => !k.revoked_at).map((k) => k.id);
+    const remaining = keys.filter((k) => !k.revoked_at).length - revoking.length;
+    const [linked] = await tx.query("select 1 as ok from cid_links where org_id=$1", [orgId]);
+    if (revoking.length && !remaining && !linked && !a.lockOut)
+      fail(409, "would_lock_out", "This leaves the organisation no way to sign in. Send lockOut: true to do it anyway.");
+    for (const id of revoking) {
+      await tx.query("update api_keys set revoked_at=now() where id=$1", [id]);
+      await audit(tx, orgId, "admin", "api_key.revoked", { keyId: id, reason: a.reason });
+    }
+    return { revoked: revoking, activeKeys: remaining, cumulusIdLinked: Boolean(linked) };
+  });
 }
 
 /**

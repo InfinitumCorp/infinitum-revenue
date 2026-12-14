@@ -332,3 +332,14 @@ export const PAYOUT_DESTINATION_SCHEMA_SQL = String.raw`
 alter table payouts add column if not exists destination text;
 alter table payouts add column if not exists network text;
 `;
+
+/**
+ * jsonb repair (14 Dec 2026). The Postgres adapter used to encode JSON twice, so order items,
+ * shipping addresses and audit details were stored as a JSON string holding the JSON. Unwrap them.
+ * Safe to run again. Its own migration so the applied ones stay untouched.
+ */
+export const JSONB_REPAIR_SCHEMA_SQL = String.raw`
+update orders set items = (items #>> '{}')::jsonb where jsonb_typeof(items) = 'string';
+update orders set shipping = (shipping #>> '{}')::jsonb where jsonb_typeof(shipping) = 'string';
+update audit_log set detail = (detail #>> '{}')::jsonb where jsonb_typeof(detail) = 'string';
+`;

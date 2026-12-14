@@ -12,7 +12,7 @@ See [MONETIZATION.md](MONETIZATION.md) for the strategy behind it.
 
 ```bash
 npm install
-npm test          # 13 end-to-end API tests on embedded Postgres + fake payments
+npm test          # end-to-end API tests on embedded Postgres + fake payments; test/postgres.test.ts also needs local Postgres server binaries and is skipped without them
 npm run dev       # http://localhost:8787, data in ./.data, fake payments
 ```
 
@@ -35,6 +35,7 @@ Data lives in the shared **Infinitum Corp** Supabase project (ref `ivqiskeziohbb
 
 - `supabase/migrations/20261107202600_infinitum_revenue.sql` is generated from `src/schema.ts` with `npm run db:gen`, and a test fails if the two drift. To change the schema, edit `src/schema.ts`, run `db:gen`, then add the change as a **new** migration file. Don't edit an applied one.
 - Apply it with `npm run db:push` (`supabase db push`, after `supabase link --project-ref ivqiskeziohbbtkcvlun`). Because the project is shared, the CLI will report migration versions that other products pushed. If it does, apply this file in the SQL editor or with `psql "$DATABASE_URL" -f <file>` instead.
+- After deploying the 14 Dec 2026 adapter fix, apply `supabase/migrations/20261214180000_jsonb_repair.sql`. Earlier builds stored order items, shipping addresses and audit details as a JSON string inside `jsonb`; this unwraps them. Deploy first, then apply, so no old Worker writes more such rows afterwards. It is safe to run twice.
 - The Worker never migrates at request time. The Node server (`npm start` with `DATABASE_URL`) creates the schema and applies `src/schema.ts` on boot, as before.
 
 ## Environment variables
@@ -101,6 +102,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `GET /v1/drop` | Genesis Drop (public): dates, tiers with spots taken, tokens, total registered |
 | `POST /v1/drop/registrations` | Public. Register a Solana address (`wallet`, `picks`) → early-viewer number and tier; re-registering keeps the number. 5 new wallets per IP per day; picks can change once a minute per wallet (429 `too_many_updates`), re-sending the same picks is a no-op; closes at the snapshot. Optional owner proof: `signature` (base58 ed25519 by the wallet over `Infinitum Genesis Drop\nWallet: <wallet>\nPicks: <sorted,comma-joined>\nIssued: <issuedAt>`) plus `issuedAt` (ISO, within 10 min). A signed request marks the wallet `ownerVerified`; after that unsigned changes get 403 `signature_required`, and a bad or stale proof gets 401; each signed request needs an `issuedAt` later than the last one accepted for that wallet, so a reused proof gets 401 `replayed_signature` |
 | `GET /v1/drop/wallets/:wallet` | Public. A registered wallet's number, tier and picks |
+| `GET /v1/api-keys`, `POST /v1/api-keys`, `DELETE /v1/api-keys/:id` | List, create and revoke the org's API keys (10 active at most). A new key is shown once. To rotate: create, switch over, revoke the old one. The last active key can't be revoked (409 `last_api_key`) unless the org is linked to a Cumulus ID. A Cumulus ID token can list and revoke but not create (403 `api_key_required`) |
 | `POST /v1/me/org` | Rename the org or switch it between `individual` and `business` (needed for business-only plans) |
 | `GET /v1/me/entitlements` | Plan, features, allowance used per product, credit balance |
 | `POST /v1/subscriptions/checkout` | Checkout URL for a plan (`planId`, `quantity` for seats) |
@@ -116,6 +118,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `POST /v1/missions/:id/submissions`, `POST /v1/submissions/:id/review`, `POST /v1/missions/:id/cancel` | Mission workflow. A buyer can't submit to, or accept from, their own mission (400 `own_mission`) |
 | `GET /v1/earnings`, `POST /v1/payout-account`, `POST /v1/payouts` | Contributor / partner earnings and payouts. A token account needs a `walletAddress` well formed for its `network` (Solana: base58, 32 bytes; `ethereum` / `base`: `0x` + 40 hex, not the zero address; no EIP-55 checksum check), else 400 `bad_wallet` |
 | `GET /v1/admin/payouts/pending`, `POST /v1/admin/payouts/:id/sent`, `POST /v1/admin/payouts/:id/failed` | Operator: token payouts waiting to be sent on chain (wallet as requested) and unconfirmed or abandoned bank transfers (`method: "bank"`); record the `txRef`, or fail it with a `reason` to return the earnings |
+| `GET /v1/admin/orgs/:id/api-keys`, `POST /v1/admin/orgs/:id/api-keys/revoke` | Operator: list an org's keys, and revoke one (`keyId`) or all of them at once, with a `reason` kept in the audit log. Revoking the last key of an org with no Cumulus ID link needs `lockOut: true` (else 409 `would_lock_out`); no replacement key is issued and there is no route to restore access. It does not end Cumulus ID token or billing hub access, and does not cancel subscriptions |
 | `POST /v1/referral-codes` | Create a partner code |
 | `GET /v1/engagements` | Client view of engagements and milestones |
 | `POST /v1/licences/verify`, `GET /v1/licences/public-key` | Verify a signed licence (devices can verify offline with the public key) |
