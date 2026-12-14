@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { CID_SCHEMA_SQL, DROP_SCHEMA_SQL, ORDER_BALANCE_SCHEMA_SQL, SCHEMA_SQL, SIGNUP_SCHEMA_SQL, DROP_OWNER_SCHEMA_SQL, DROP_PROOF_REPLAY_SCHEMA_SQL, PAYOUT_DESTINATION_SCHEMA_SQL } from "./schema.js";
+import { CID_SCHEMA_SQL, DROP_SCHEMA_SQL, ORDER_BALANCE_SCHEMA_SQL, SCHEMA_SQL, SIGNUP_SCHEMA_SQL, DROP_OWNER_SCHEMA_SQL, DROP_PROOF_REPLAY_SCHEMA_SQL, PAYOUT_DESTINATION_SCHEMA_SQL, JSONB_REPAIR_SCHEMA_SQL } from "./schema.js";
 
 /** Minimal database surface shared by Postgres (production) and PGlite (tests / local dev). */
 export interface Db {
@@ -27,7 +27,19 @@ export async function migrate(db: Db) {
   await db.exec(DROP_OWNER_SCHEMA_SQL);
   await db.exec(DROP_PROOF_REPLAY_SCHEMA_SQL);
   await db.exec(PAYOUT_DESTINATION_SCHEMA_SQL);
+  await db.exec(JSONB_REPAIR_SCHEMA_SQL);
 }
+
+/**
+ * Make postgres.js read and write like PGlite, which the app and its tests are written against.
+ * json/jsonb: the app binds already-stringified JSON, which the default serializer would stringify a
+ * second time and store as a JSON string. int8: the default returns bigint columns (all `*_cents`)
+ * as strings; PGlite returns numbers.
+ */
+const PG_TYPES = {
+  json: { to: 114, from: [114, 3802], serialize: (x: unknown) => (typeof x === "string" ? x : JSON.stringify(x)), parse: (x: string) => JSON.parse(x) },
+  int8: { to: 20, from: [20], serialize: (x: unknown) => String(x), parse: (x: string) => Number(x) },
+};
 
 /**
  * Production: any Postgres via postgres.js, scoped to the `infinitum_revenue`
@@ -44,6 +56,7 @@ export async function postgresDb(url: string, opts: { perRequest?: boolean } = {
     max: opts.perRequest ? 1 : 5,
     prepare: false,
     fetch_types: false,
+    types: PG_TYPES,
     // Startup parameter: covers every connection in the Node pool.
     connection: { search_path: `${DB_SCHEMA}, public` },
   });

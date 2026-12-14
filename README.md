@@ -12,7 +12,7 @@ See [MONETIZATION.md](MONETIZATION.md) for the strategy behind it.
 
 ```bash
 npm install
-npm test          # 13 end-to-end API tests on embedded Postgres + fake payments
+npm test          # end-to-end API tests on embedded Postgres + fake payments; test/postgres.test.ts also needs local Postgres server binaries and is skipped without them
 npm run dev       # http://localhost:8787, data in ./.data, fake payments
 ```
 
@@ -35,6 +35,7 @@ Data lives in the shared **Infinitum Corp** Supabase project (ref `ivqiskeziohbb
 
 - `supabase/migrations/20261107202600_infinitum_revenue.sql` is generated from `src/schema.ts` with `npm run db:gen`, and a test fails if the two drift. To change the schema, edit `src/schema.ts`, run `db:gen`, then add the change as a **new** migration file. Don't edit an applied one.
 - Apply it with `npm run db:push` (`supabase db push`, after `supabase link --project-ref ivqiskeziohbbtkcvlun`). Because the project is shared, the CLI will report migration versions that other products pushed. If it does, apply this file in the SQL editor or with `psql "$DATABASE_URL" -f <file>` instead.
+- After deploying the 14 Dec 2026 adapter fix, apply `supabase/migrations/20261214180000_jsonb_repair.sql`. Earlier builds stored order items, shipping addresses and audit details as a JSON string inside `jsonb`; this unwraps them. Deploy first, then apply, so no old Worker writes more such rows afterwards. It is safe to run twice.
 - The Worker never migrates at request time. The Node server (`npm start` with `DATABASE_URL`) creates the schema and applies `src/schema.ts` on boot, as before.
 
 ## Environment variables
