@@ -115,7 +115,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `POST /v1/missions`, `GET /v1/marketplace/:product/missions` | Post / browse buyer-funded missions |
 | `POST /v1/missions/:id/submissions`, `POST /v1/submissions/:id/review`, `POST /v1/missions/:id/cancel` | Mission workflow. A buyer can't submit to, or accept from, their own mission (400 `own_mission`) |
 | `GET /v1/earnings`, `POST /v1/payout-account`, `POST /v1/payouts` | Contributor / partner earnings and payouts. A token account needs a `walletAddress` well formed for its `network` (Solana: base58, 32 bytes; `ethereum` / `base`: `0x` + 40 hex, not the zero address; no EIP-55 checksum check), else 400 `bad_wallet` |
-| `GET /v1/admin/payouts/pending`, `POST /v1/admin/payouts/:id/sent`, `POST /v1/admin/payouts/:id/failed` | Operator: token payouts waiting to be sent on chain (wallet as requested); record the `txRef`, or fail it with a `reason` to return the earnings |
+| `GET /v1/admin/payouts/pending`, `POST /v1/admin/payouts/:id/sent`, `POST /v1/admin/payouts/:id/failed` | Operator: token payouts waiting to be sent on chain (wallet as requested) and unconfirmed bank transfers (`method: "bank"`); record the `txRef`, or fail it with a `reason` to return the earnings |
 | `POST /v1/referral-codes` | Create a partner code |
 | `GET /v1/engagements` | Client view of engagements and milestones |
 | `POST /v1/licences/verify`, `GET /v1/licences/public-key` | Verify a signed licence (devices can verify offline with the public key) |
@@ -131,6 +131,7 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 - A mission cancelled before its Checkout payment arrives is refunded in full when the payment lands.
 - Stripe can deliver a refund or lost dispute before the checkout event. It is kept in the audit log (`refund.unmatched`) and applied when the payment is recorded, so the purchase is fulfilled and then reversed.
 - Cancelling a mission refunds the unspent budget automatically, less anything already returned on that payment (partial refund or lost dispute); if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
+- A bank transfer that ends in a connection error or a Stripe server error may still have happened. The payout stays `pending` with the earnings held; look up the payout id (the transfer group) in Stripe, then record the transfer id through `.../sent`, or `.../failed` if there is none.
 - On-chain sending (token payouts via FIRM Wallet) is not automated: token payouts stay `pending` until the operator sends them and records the result through `/v1/admin/payouts`.
 - No end-user UI; this is the API the site and products call.
 - Not yet run against live Stripe; the Stripe adapter is typechecked, but only the fake provider is exercised by tests.

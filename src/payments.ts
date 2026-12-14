@@ -37,6 +37,13 @@ export interface PaymentProvider {
 
 // ---------------------------------------------------------------- Stripe
 
+/**
+ * True when a failed `transfer` may still have moved the money: the connection dropped or Stripe
+ * answered with a server error or an in-flight conflict. Rejections (4xx) did not move anything.
+ */
+export const transferOutcomeUnknown = (err: unknown) =>
+  err instanceof Stripe.errors.StripeConnectionError || err instanceof Stripe.errors.StripeAPIError;
+
 export const lookupKey = (id: string) => `inf_${id}`;
 export const meterLookupKey = (meterId: string) => `inf_meter_${meterId}`;
 
@@ -153,7 +160,8 @@ export class StripePayments implements PaymentProvider {
 
   async transfer(a: Parameters<PaymentProvider["transfer"]>[0]) {
     const t = await this.stripe.transfers.create(
-      { amount: a.amountCents, currency: "usd", destination: a.destination },
+      // transfer_group carries the payout id, so an unconfirmed payout can be looked up in Stripe.
+      { amount: a.amountCents, currency: "usd", destination: a.destination, transfer_group: a.idempotencyKey },
       { idempotencyKey: a.idempotencyKey });
     return { id: t.id };
   }

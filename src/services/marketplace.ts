@@ -16,7 +16,7 @@ import { getMarketplace, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
 import { ensureCustomerId, type Org } from "./billing.js";
 import { paymentFor } from "./refunds.js";
 import { isSolanaAddress } from "./drop.js";
-import type { PaymentProvider } from "../payments.js";
+import { transferOutcomeUnknown, type PaymentProvider } from "../payments.js";
 
 const PURPOSE = "data_licensing";
 
@@ -319,7 +319,7 @@ export async function requestPayout(ctx: Ctx, org: Org) {
     return { id, amountCents: availableCents };
   });
 
-  // Token payouts stay 'pending' until the operator settles them (listPendingTokenPayouts below).
+  // Token payouts stay 'pending' until the operator settles them (listPendingPayouts below).
   if (acct.method === "token") return { ...payout, status: "pending" };
   let sentId: string | undefined;
   try {
@@ -333,31 +333,44 @@ export async function requestPayout(ctx: Ctx, org: Org) {
       await ctx.db.query("update payouts set status='sent', provider_ref=$2 where id=$1", [payout.id, sentId]).catch(() => {});
       throw err;
     }
+    if (transferOutcomeUnknown(err)) {
+      // The money may have left. Returning the earnings now could pay it twice, so the payout stays
+      // pending (earnings held) until the operator checks Stripe and settles it.
+      console.error("bank transfer unconfirmed", payout.id, err);
+      await ctx.db.query("update payouts set provider_ref=$2 where id=$1", [payout.id, UNCONFIRMED]);
+      await audit(ctx.db, org.id, "payments", "payout.unconfirmed", { payoutId: payout.id, amountCents: payout.amountCents });
+      return { ...payout, status: "pending" };
+    }
     await ctx.db.query("update payouts set status='failed' where id=$1", [payout.id]);
     await ctx.db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)", [newId("ern"), org.id, payout.amountCents, payout.id]);
     throw err;
   }
 }
 
-// ------------------------------------------------------------- token payout settlement (operator)
+// ------------------------------------------------------------- payout settlement (operator)
+
+/** `provider_ref` of a pending bank payout whose transfer may or may not have happened. */
+const UNCONFIRMED = "unconfirmed";
 
 /**
- * Token payouts waiting to be sent on chain, oldest first. The wallet address is
- * opened for this response only; the stored copy stays sealed.
+ * Payouts waiting on the operator, oldest first: token payouts to be sent on chain, and bank
+ * transfers to be checked in Stripe (search the transfer group for the payout id). A wallet
+ * address is opened for this response only; the stored copy stays sealed.
  */
-export async function listPendingTokenPayouts(ctx: Ctx) {
-  const rows = await ctx.db.query(`select id, org_id, amount_cents, destination, network, created_at from payouts
-    where method='token' and status='pending' order by created_at, id limit 100`);
+export async function listPendingPayouts(ctx: Ctx) {
+  const rows = await ctx.db.query(`select id, org_id, amount_cents, method, destination, network, created_at from payouts
+    where status='pending' and (method='token' or provider_ref=$1) order by created_at, id limit 100`, [UNCONFIRMED]);
   return Promise.all(rows.map(async (r) => ({
-    id: r.id, orgId: r.org_id, amountCents: Number(r.amount_cents), network: r.network, createdAt: r.created_at,
-    walletAddress: await atrestOf(ctx).openText(ATREST_PURPOSE.payoutWallet, r.org_id, r.destination),
+    id: r.id, orgId: r.org_id, amountCents: Number(r.amount_cents), method: r.method, createdAt: r.created_at,
+    ...(r.method === "token" ? { network: r.network,
+      walletAddress: await atrestOf(ctx).openText(ATREST_PURPOSE.payoutWallet, r.org_id, r.destination) } : {}),
   })));
 }
 
-/** Records the on-chain transaction of a pending token payout. Repeating the same txRef is a no-op. */
-export async function markTokenPayoutSent(db: Db, payoutId: string, txRef: string) {
+/** Records the on-chain transaction or Stripe transfer id of a pending payout. Repeating the same txRef is a no-op. */
+export async function markPayoutSent(db: Db, payoutId: string, txRef: string) {
   return db.tx(async (tx) => {
-    const p = await lockTokenPayout(tx, payoutId);
+    const p = await lockManualPayout(tx, payoutId);
     if (p.status === "sent" && p.provider_ref === txRef) return { id: p.id, status: "sent" };
     if (p.status !== "pending") fail(409, "bad_state", `Payout is already ${p.status}`);
     await tx.query("update payouts set status='sent', provider_ref=$2 where id=$1", [p.id, txRef]);
@@ -366,10 +379,10 @@ export async function markTokenPayoutSent(db: Db, payoutId: string, txRef: strin
   });
 }
 
-/** For a token payout that was not and will not be sent: returns the amount to the contributor's earnings. */
-export async function markTokenPayoutFailed(db: Db, payoutId: string, reason: string) {
+/** For a payout that was not and will not be sent: returns the amount to the contributor's earnings. */
+export async function markPayoutFailed(db: Db, payoutId: string, reason: string) {
   return db.tx(async (tx) => {
-    const p = await lockTokenPayout(tx, payoutId);
+    const p = await lockManualPayout(tx, payoutId);
     if (p.status !== "pending") fail(409, "bad_state", `Payout is already ${p.status}`);
     await tx.query("update payouts set status='failed' where id=$1", [p.id]);
     await tx.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)",
@@ -379,8 +392,12 @@ export async function markTokenPayoutFailed(db: Db, payoutId: string, reason: st
   });
 }
 
-/** Bank payouts are settled by the transfer call itself, never by hand. */
-async function lockTokenPayout(tx: Db, payoutId: string) {
-  const [p] = await tx.query("select * from payouts where id=$1 and method='token' for update", [payoutId]);
-  return p ?? fail(404, "payout_not_found", "Token payout not found");
+/**
+ * Bank payouts are settled by the transfer call itself, never by hand, except when its outcome is
+ * unknown. A sent one is matched too, so repeating the operator's request stays a no-op.
+ */
+async function lockManualPayout(tx: Db, payoutId: string) {
+  const [p] = await tx.query(`select * from payouts where id=$1 and (method='token' or provider_ref=$2 or status='sent')
+    for update`, [payoutId, UNCONFIRMED]);
+  return p ?? fail(404, "payout_not_found", "Payout not found or not settled by hand");
 }

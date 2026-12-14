@@ -5,6 +5,7 @@ import type { Ctx } from "../src/context.js";
 import { AtRest } from "../src/crypto/atrest.js";
 import { migrate, pgliteDb, type Db } from "../src/db.js";
 import { FakePayments } from "../src/payments.js";
+import Stripe from "stripe";
 
 const ADMIN = "a".repeat(40);
 const WALLET = "So11111111111111111111111111111111111111112";
@@ -105,5 +106,55 @@ describe("token payout settlement", () => {
     }
     const [after] = await db.query("select wallet_address, network from payout_accounts where org_id=$1", [orgId]);
     expect(after).toEqual(before);
+  });
+});
+
+describe("bank transfers with an unknown outcome", () => {
+  /** A contributor with $50 available whose bank transfer throws `err`. */
+  async function failedTransfer(err: Error) {
+    const { orgId, apiKey } = (await call("POST", "/v1/signup", undefined, { name: "Payee", kind: "individual" })).body;
+    await db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ('ern_seed',$1,5000,'mission','seed')", [orgId]);
+    await call("POST", "/v1/payout-account", apiKey, { method: "bank" });
+    ctx.pay.transfer = async () => { throw err; };
+    const res = await call("POST", "/v1/payouts", apiKey);
+    const [row] = await db.query("select id, status from payouts where org_id=$1", [orgId]);
+    return { orgId, apiKey, res, id: row!.id as string, status: row!.status as string };
+  }
+
+  for (const [name, err] of [
+    ["a dropped connection", new Stripe.errors.StripeConnectionError({ message: "timeout" } as any)],
+    ["a Stripe server error", new Stripe.errors.StripeAPIError({ message: "boom" } as any)],
+  ] as const) {
+    it(`holds the earnings after ${name}`, async () => {
+      const { apiKey, res, id, status, orgId } = await failedTransfer(err);
+      expect(res.body).toMatchObject({ id, amountCents: 5000, status: "pending" });
+      expect(status).toBe("pending");
+      expect(await available(apiKey)).toBe(0);
+      expect((await call("POST", "/v1/payouts", apiKey)).body.error.code).toBe("below_minimum");
+      expect((await pending()).body).toEqual([expect.objectContaining({ id, orgId, method: "bank", amountCents: 5000 })]);
+    });
+  }
+
+  it("returns the earnings when Stripe rejects the transfer", async () => {
+    const { apiKey, status } = await failedTransfer(new Stripe.errors.StripeInvalidRequestError({ message: "no capability" } as any));
+    expect(status).toBe("failed");
+    expect(await available(apiKey)).toBe(5000);
+    expect((await pending()).body).toEqual([]);
+  });
+
+  it("lets the operator record that the transfer did happen", async () => {
+    const { apiKey, id } = await failedTransfer(new Stripe.errors.StripeConnectionError({ message: "timeout" } as any));
+    for (let i = 0; i < 2; i++)
+      expect((await call("POST", `/v1/admin/payouts/${id}/sent`, ADMIN, { txRef: "tr_1" })).status).toBe(200);
+    expect((await call("POST", `/v1/admin/payouts/${id}/failed`, ADMIN, { reason: "x" })).status).toBe(409);
+    expect((await pending()).body).toEqual([]);
+    expect(await available(apiKey)).toBe(0);
+  });
+
+  it("returns the earnings once when the operator finds no transfer", async () => {
+    const { apiKey, id } = await failedTransfer(new Stripe.errors.StripeConnectionError({ message: "timeout" } as any));
+    expect((await call("POST", `/v1/admin/payouts/${id}/failed`, ADMIN, { reason: "not in Stripe" })).status).toBe(200);
+    expect((await call("POST", `/v1/admin/payouts/${id}/failed`, ADMIN, { reason: "not in Stripe" })).status).toBe(409);
+    expect(await available(apiKey)).toBe(5000);
   });
 });
