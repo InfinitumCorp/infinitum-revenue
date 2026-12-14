@@ -29,8 +29,8 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
         break;
       }
       case "invoice.paid": {
-        if (e.metadata.milestone_id) await markMilestonePaid(db, e.metadata.milestone_id);
-        if (e.metadata.order_id) await markOrderBalancePaid(db, e.metadata.order_id);
+        if (e.metadata.milestone_id) await markMilestonePaid(db, e.metadata.milestone_id, e.invoiceId, e.amountCents);
+        if (e.metadata.order_id) await markOrderBalancePaid(db, e.metadata.order_id, e.invoiceId, e.amountCents);
         const [org] = await db.query("select id from orgs where provider_customer_id=$1", [e.customerId]);
         if (org && e.amountCents > 0) await applyReferralCommission(db, org.id, e.invoiceId, e.amountCents);
         break;

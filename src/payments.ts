@@ -122,15 +122,35 @@ export class StripePayments implements PaymentProvider {
     return { id: s.id, url: s.url! };
   }
 
+  /**
+   * The draft stays inert (auto_advance off) until it carries its line item, and any failure
+   * discards it: otherwise Stripe would finalise an empty invoice on its own, or a retry would
+   * leave the customer holding two payable invoices.
+   */
   async sendInvoice(a: Parameters<PaymentProvider["sendInvoice"]>[0]) {
     const inv = await this.stripe.invoices.create({
       customer: a.customerId, collection_method: "send_invoice", days_until_due: a.dueDays,
-      metadata: a.metadata, auto_advance: true,
+      metadata: a.metadata, auto_advance: false,
     });
-    await this.stripe.invoiceItems.create({ customer: a.customerId, invoice: inv.id, amount: a.amountCents, currency: "usd", description: a.description });
-    const sent = await this.stripe.invoices.finalizeInvoice(inv.id!);
-    await this.stripe.invoices.sendInvoice(sent.id!);
-    return { id: sent.id!, url: sent.hosted_invoice_url ?? "" };
+    try {
+      await this.stripe.invoiceItems.create({ customer: a.customerId, invoice: inv.id, amount: a.amountCents, currency: "usd", description: a.description });
+      const sent = await this.stripe.invoices.finalizeInvoice(inv.id!, { auto_advance: true });
+      await this.stripe.invoices.sendInvoice(sent.id!);
+      return { id: sent.id!, url: sent.hosted_invoice_url ?? "" };
+    } catch (err) {
+      await this.discardInvoice(inv.id!);
+      throw err;
+    }
+  }
+
+  /** A draft can only be deleted and a finalised invoice only voided, and we may not know which it is. */
+  private async discardInvoice(id: string) {
+    try {
+      await this.stripe.invoices.del(id);
+    } catch {
+      try { await this.stripe.invoices.voidInvoice(id); }
+      catch (err) { console.error("could not discard a failed invoice; void it in Stripe", id, err); }
+    }
   }
 
   async reportUsage(a: Parameters<PaymentProvider["reportUsage"]>[0]) {

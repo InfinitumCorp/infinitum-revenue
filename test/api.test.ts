@@ -262,6 +262,46 @@ describe("hardware", () => {
   });
 });
 
+describe("invoice settlement", () => {
+  const paid = (orgId: string, invoiceId: string, amountCents: number, metadata: Record<string, string>) =>
+    webhook({ kind: "invoice.paid", invoiceId, customerId: `cus_${orgId}`, amountCents, metadata } as any);
+
+  it("does not settle an order balance from an empty or partial invoice left by a failed attempt", async () => {
+    const { apiKey, orgId } = await signup("Ops");
+    const o = await call("POST", "/v1/orders", apiKey, { items: [{ sku: "orbis_kit", quantity: 2 }] });
+    const order_id = o.body.orderId as string;
+    await webhook({ kind: "checkout.completed", sessionId: "cs", purpose: "order", ref: order_id, orgId, amountCents: 99960 } as any);
+    const status = async () => (await call("GET", "/v1/orders", apiKey)).body[0].status;
+
+    await paid(orgId, "in_orphan", 0, { order_id });
+    expect(await status()).toBe("deposit_paid");
+    const inv = await call("POST", `/v1/admin/orders/${order_id}/invoice-balance`, ADMIN);
+    await paid(orgId, "in_orphan_2", 100, { order_id });
+    expect(await status()).toBe("deposit_paid");
+    // The recorded invoice settles it, even when nothing was charged (paid out of band in Stripe).
+    await paid(orgId, inv.body.id, 0, { order_id });
+    expect(await status()).toBe("paid");
+  });
+
+  it("settles a milestone only from its own invoice or one covering the full amount", async () => {
+    const corp = await signup("Corp");
+    const e = await call("POST", "/v1/admin/engagements", ADMIN, { orgId: corp.orgId, practice: "training", title: "t",
+      milestones: [{ title: "m1", amountCents: 5000 }, { title: "m2", amountCents: 7000 }] });
+    const [a, b] = e.body.milestones;
+    const statuses = async () => (await call("GET", "/v1/engagements", corp.apiKey)).body[0].milestones.map((m: any) => m.status);
+
+    const inv = await call("POST", `/v1/admin/milestones/${a.id}/invoice`, ADMIN);
+    await paid(corp.orgId, "in_orphan", 0, { milestone_id: a.id });
+    await paid(corp.orgId, "in_orphan_2", 0, { milestone_id: b.id });
+    expect(await statuses()).toEqual(["invoiced", "pending"]);
+    await paid(corp.orgId, inv.body.id, 0, { milestone_id: a.id });
+    // Sent but never recorded, then paid in full: it must count, or the client is billed again.
+    await paid(corp.orgId, "in_unrecorded", 7000, { milestone_id: b.id });
+    expect(await statuses()).toEqual(["paid", "paid"]);
+    expect((await call("POST", `/v1/admin/milestones/${b.id}/invoice`, ADMIN)).body.error.code).toBe("bad_state");
+  });
+});
+
 describe("data marketplace", () => {
   it("requires consent, splits revenue, holds earnings, delists on withdrawal", async () => {
     const seller = await signup("Seller", "individual");
