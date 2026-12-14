@@ -130,7 +130,7 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 - Refunds and lost disputes are reversed automatically (credits clawed back, contributor share reversed, licence/order/mission closed on a full refund). Money already paid out to a contributor is not pulled back from their bank; it becomes a negative balance recovered from future earnings.
 - A mission cancelled before its Checkout payment arrives is refunded in full when the payment lands.
 - Stripe can deliver a refund or lost dispute before the checkout event. It is kept in the audit log (`refund.unmatched`) and applied when the payment is recorded, so the purchase is fulfilled and then reversed.
-- Cancelling a mission refunds the unspent budget automatically; if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
+- Cancelling a mission refunds the unspent budget automatically, less anything already returned on that payment (partial refund or lost dispute); if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
 - On-chain sending (token payouts via FIRM Wallet) is not automated: token payouts stay `pending` until the operator sends them and records the result through `/v1/admin/payouts`.
 - No end-user UI; this is the API the site and products call.
 - Not yet run against live Stripe; the Stripe adapter is typechecked, but only the fake provider is exercised by tests.

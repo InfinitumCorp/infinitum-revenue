@@ -223,6 +223,7 @@ export async function reviewSubmission(db: Db, buyer: Org, submissionId: string,
 /**
  * Cancels a mission and refunds the unspent budget (unfilled slots) plus the matching share of the fee
  * to the buyer's original payment. Rewards already earned for accepted submissions are not refunded.
+ * Money already returned on that payment (partial refund or lost dispute) counts towards the amount due.
  */
 export async function cancelMission(ctx: Ctx, buyer: Org, missionId: string) {
   // Row lock so a double click cannot refund the same unfilled slots twice.
@@ -234,15 +235,15 @@ export async function cancelMission(ctx: Ctx, buyer: Org, missionId: string) {
     await db.query("update missions set status='cancelled' where id=$1", [m.id]);
     const unfilled = m.slots - m.slots_filled;
     // Only funded missions collected money.
-    const refundDue = previousStatus === "open" ? unfilled * Number(m.reward_cents) + Math.floor(Number(m.fee_cents) * unfilled / m.slots) : 0;
+    const unspent = previousStatus === "open" ? unfilled * Number(m.reward_cents) + Math.floor(Number(m.fee_cents) * unfilled / m.slots) : 0;
+    const payment = unspent > 0 ? await paymentFor(db, "mission", m.id) : null;
+    const alreadyReturned = Number(payment?.refunded_cents ?? 0);
+    // Never more than the payment still holds: the provider rejects that, which would leave the mission uncancellable.
+    const refundDue = Math.max(0, unspent - alreadyReturned);
     let refundId: string | null = null;
-    if (refundDue > 0) {
-      const payment = await paymentFor(db, "mission", m.id);
-      if (payment) {
-        refundId = (await ctx.pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: refundDue, idempotencyKey: `mission_cancel_${m.id}` })).id;
-      }
-    }
-    await audit(db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue, refundId });
+    if (payment && refundDue > 0)
+      refundId = (await ctx.pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: refundDue, idempotencyKey: `mission_cancel_${m.id}` })).id;
+    await audit(db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue, alreadyReturnedCents: alreadyReturned, refundId });
     // refundId is null only when the original payment cannot be matched; the refund then has to be issued manually.
     return { missionId, refundDueCents: refundDue, refundId, refundIssued: refundId !== null || refundDue === 0 };
   });

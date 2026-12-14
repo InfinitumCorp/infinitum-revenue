@@ -152,6 +152,30 @@ describe("mission payments and refunds", () => {
     await expectUntouched(missionId);
   });
 
+  // submitted(): two slots of 1500 and a 600 fee, 3600 paid; cancelling unfilled gives all of it back.
+  for (const [kind, returned, due] of [["charge.refunded", 1000, 2600], ["dispute.lost", 1000, 2600], ["charge.refunded", 3599, 1]] as const) {
+    it(`refunds only what is still held when cancelling after ${kind} of ${returned}`, async () => {
+      const { buyer, missionId } = await submitted();
+      await call("POST", "/v1/webhooks/payments", undefined, { eventId: "evt_back", kind, paymentIntentId: "pi_mission", amountCents: returned });
+
+      const c = await call("POST", `/v1/missions/${missionId}/cancel`, buyer.apiKey);
+      expect(c.body).toMatchObject({ refundDueCents: due, refundIssued: true });
+      expect(refundCalls().map((r) => r.args.amountCents)).toEqual([due]);
+    });
+  }
+
+  it("keeps an accepted reward when an earlier refund already returned the unspent budget", async () => {
+    const { buyer, missionId, review } = await submitted();
+    await review(true);
+    await call("POST", "/v1/webhooks/payments", undefined,
+      { eventId: "evt_back", kind: "charge.refunded", paymentIntentId: "pi_mission", amountCents: 2000 });
+
+    const c = await call("POST", `/v1/missions/${missionId}/cancel`, buyer.apiKey);
+    expect(c.body).toMatchObject({ refundDueCents: 0, refundId: null, refundIssued: true });
+    expect(refundCalls()).toHaveLength(0);
+    expect(await missionStatus(missionId)).toBe("cancelled");
+  });
+
   it("records a refund that matches no payment in the audit log", async () => {
     const r = await call("POST", "/v1/webhooks/payments", undefined,
       { eventId: "evt_orphan", kind: "charge.refunded", paymentIntentId: "pi_unknown", amountCents: 500 });
