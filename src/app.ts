@@ -18,7 +18,8 @@ import * as drop from "./services/drop.js";
 import { geoMiddleware } from "./geo/hook.js";
 import { looksLikeJwt } from "./cid.js";
 
-type Env = { Variables: { org: billing.Org } };
+/** How the caller proved who they are: an org API key, the billing hub's partner key, or a Cumulus ID token. */
+type Env = { Variables: { org: billing.Org; via: "api_key" | "partner" | "cid" } };
 
 /** Largest request body any route accepts (JSON APIs and the payment webhook). Larger bodies get 413. */
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -77,16 +78,18 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
   const requireOrg = async (c: Context<Env>, next: Next) => {
     const token = bearer(c);
     let org = await billing.orgForApiKey(db, token);
+    let via: Env["Variables"]["via"] = "api_key";
     // The billing hub, acting for one Cumulus ID (server to server, partner key).
     const sub = org ? null : partnerCid(c, token);
-    if (sub) org = await billing.orgForCid(ctx, { sub });
+    if (sub) { org = await billing.orgForCid(ctx, { sub }); via = "partner"; }
     // Product apps may send the signed-in user's Cumulus ID access token instead of an org API key.
     if (!org && ctx.cid && looksLikeJwt(token)) {
       const claims = await ctx.cid(token).catch((e) => { console.error(e); return null; });
-      if (claims) org = await billing.orgForCid(ctx, claims);
+      if (claims) { org = await billing.orgForCid(ctx, claims); via = "cid"; }
     }
     if (!org) fail(401, "unauthorized", "Valid API key or Cumulus ID token required");
     c.set("org", org!);
+    c.set("via", via);
     await next();
   };
 
@@ -264,6 +267,14 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     const o = await billing.updateOwnOrg(db, c.get("org"), b);
     return c.json({ id: o.id, name: o.name, kind: o.kind });
   });
+
+  v1.get("/api-keys", async (c) => c.json(await billing.listApiKeys(db, c.get("org").id, bearer(c))));
+  v1.post("/api-keys", async (c) => {
+    // A short-lived app sign-in token must not be turned into a key that never expires.
+    if (c.get("via") === "cid") fail(403, "api_key_required", "Create API keys with an existing API key or through the billing hub");
+    return c.json(await billing.createApiKey(db, c.get("org").id), 201);
+  });
+  v1.delete("/api-keys/:id", async (c) => c.json(await billing.revokeApiKey(db, c.get("org").id, c.req.param("id"))));
 
   v1.post("/subscriptions/checkout", async (c) => {
     const b = await body(c, z.object({ planId: z.string(), quantity: z.number().int().min(1).max(10000).default(1),
