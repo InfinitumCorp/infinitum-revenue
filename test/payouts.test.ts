@@ -158,3 +158,41 @@ describe("bank transfers with an unknown outcome", () => {
     expect(await available(apiKey)).toBe(5000);
   });
 });
+
+describe("abandoned bank payouts", () => {
+  /** A bank payout left as a stopped process leaves it: recorded, earnings held, no transfer result. */
+  async function abandonedPayout() {
+    const { orgId, apiKey } = (await call("POST", "/v1/signup", undefined, { name: "Payee", kind: "individual" })).body;
+    await db.query(`insert into earnings_ledger (id, org_id, delta_cents, source, ref) values
+      ('ern_seed',$1,5000,'mission','seed'), ('ern_hold',$1,-5000,'payout','pay_lost')`, [orgId]);
+    await db.query("insert into payouts (id, org_id, amount_cents, method, status) values ('pay_lost',$1,5000,'bank','pending')", [orgId]);
+    return { apiKey, id: "pay_lost" };
+  }
+  const age = (id: string) => db.query("update payouts set created_at = now() - interval '16 minutes' where id=$1", [id]);
+
+  it("leaves a payout that may still be in flight alone", async () => {
+    const { apiKey, id } = await abandonedPayout();
+    expect((await pending()).body).toEqual([]);
+    expect((await call("POST", `/v1/admin/payouts/${id}/failed`, ADMIN, { reason: "x" })).status).toBe(404);
+    expect((await call("POST", `/v1/admin/payouts/${id}/sent`, ADMIN, { txRef: "tr_1" })).status).toBe(404);
+    expect(await available(apiKey)).toBe(0);
+  });
+
+  it("lists an old one and returns the earnings once when it is failed", async () => {
+    const { apiKey, id } = await abandonedPayout();
+    await age(id);
+    expect((await pending()).body).toEqual([expect.objectContaining({ id, method: "bank", amountCents: 5000 })]);
+    expect((await call("POST", `/v1/admin/payouts/${id}/failed`, ADMIN, { reason: "no transfer in Stripe" })).status).toBe(200);
+    expect((await call("POST", `/v1/admin/payouts/${id}/failed`, ADMIN, { reason: "again" })).status).toBe(409);
+    expect(await available(apiKey)).toBe(5000);
+    expect((await pending()).body).toEqual([]);
+  });
+
+  it("records the transfer found in Stripe and keeps the earnings paid out", async () => {
+    const { apiKey, id } = await abandonedPayout();
+    await age(id);
+    expect((await call("POST", `/v1/admin/payouts/${id}/sent`, ADMIN, { txRef: "tr_1" })).status).toBe(200);
+    expect(await available(apiKey)).toBe(0);
+    expect((await pending()).body).toEqual([]);
+  });
+});

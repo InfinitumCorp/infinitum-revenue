@@ -353,13 +353,19 @@ export async function requestPayout(ctx: Ctx, org: Org) {
 const UNCONFIRMED = "unconfirmed";
 
 /**
+ * A pending bank payout with no `provider_ref` this old was abandoned: the process stopped before it
+ * could record the transfer's result. Younger ones may still be in flight and are left alone.
+ */
+const ABANDONED = "(provider_ref is null and created_at < now() - interval '15 minutes')";
+
+/**
  * Payouts waiting on the operator, oldest first: token payouts to be sent on chain, and bank
- * transfers to be checked in Stripe (search the transfer group for the payout id). A wallet
+ * transfers (unconfirmed or abandoned) to be checked in Stripe (search the transfer group for the payout id). A wallet
  * address is opened for this response only; the stored copy stays sealed.
  */
 export async function listPendingPayouts(ctx: Ctx) {
   const rows = await ctx.db.query(`select id, org_id, amount_cents, method, destination, network, created_at from payouts
-    where status='pending' and (method='token' or provider_ref=$1) order by created_at, id limit 100`, [UNCONFIRMED]);
+    where status='pending' and (method='token' or provider_ref=$1 or ${ABANDONED}) order by created_at, id limit 100`, [UNCONFIRMED]);
   return Promise.all(rows.map(async (r) => ({
     id: r.id, orgId: r.org_id, amountCents: Number(r.amount_cents), method: r.method, createdAt: r.created_at,
     ...(r.method === "token" ? { network: r.network,
@@ -394,10 +400,10 @@ export async function markPayoutFailed(db: Db, payoutId: string, reason: string)
 
 /**
  * Bank payouts are settled by the transfer call itself, never by hand, except when its outcome is
- * unknown. A sent one is matched too, so repeating the operator's request stays a no-op.
+ * unknown or was never recorded. A sent one is matched too, so repeating the operator's request stays a no-op.
  */
 async function lockManualPayout(tx: Db, payoutId: string) {
-  const [p] = await tx.query(`select * from payouts where id=$1 and (method='token' or provider_ref=$2 or status='sent')
+  const [p] = await tx.query(`select * from payouts where id=$1 and (method='token' or provider_ref=$2 or status='sent' or ${ABANDONED})
     for update`, [payoutId, UNCONFIRMED]);
   return p ?? fail(404, "payout_not_found", "Payout not found or not settled by hand");
 }
