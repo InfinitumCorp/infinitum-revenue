@@ -114,7 +114,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `POST /v1/marketplace/assets` | List a consented data asset (title 200, description 5000, `contentHash` 256 characters; up to 20 `permittedUses` of 100 each) |
 | `GET /v1/marketplace/:product/assets` | Browse live assets |
 | `POST /v1/marketplace/assets/:id/licence` | Buy a licence for a permitted use |
-| `POST /v1/missions`, `GET /v1/marketplace/:product/missions` | Post / browse buyer-funded missions (title 200, brief 5000, `permittedUse` 100 characters). Both browse routes return the newest 200 |
+| `POST /v1/missions`, `GET /v1/marketplace/:product/missions` | Post / browse buyer-funded missions (title 200, brief 5000, `permittedUse` 100 characters). Both browse routes return up to 200, newest first; when there are more, the places are shared between accounts in turns, so one account can't fill the page |
 | `POST /v1/missions/:id/submissions`, `POST /v1/submissions/:id/review`, `POST /v1/missions/:id/cancel` | Mission workflow. A buyer can't submit to, or accept from, their own mission (400 `own_mission`) |
 | `GET /v1/earnings`, `POST /v1/payout-account`, `POST /v1/payouts` | Contributor / partner earnings and payouts. A token account needs a `walletAddress` well formed for its `network` (Solana: base58, 32 bytes; `ethereum` / `base`: `0x` + 40 hex, not the zero address; no EIP-55 checksum check), else 400 `bad_wallet` |
 | `GET /v1/admin/payouts/pending`, `POST /v1/admin/payouts/:id/sent`, `POST /v1/admin/payouts/:id/failed` | Operator: token payouts waiting to be sent on chain (wallet as requested) and unconfirmed or abandoned bank transfers (`method: "bank"`); record the `txRef`, or fail it with a `reason` to return the earnings |

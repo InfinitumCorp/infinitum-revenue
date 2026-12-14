@@ -63,3 +63,37 @@ describe("input length limits", () => {
     expect([order.status, order.body.error.code]).toEqual([400, "invalid_request"]);
   });
 });
+
+describe("browse slots are shared between accounts", () => {
+  it("keeps another contributor's asset visible when one account lists more than a full page", async () => {
+    const quiet = await signup("individual"), loud = await signup("individual");
+    for (const key of [quiet, loud]) await call("POST", "/v1/consents", key, { product: "hrvst" });
+    const older = (await call("POST", "/v1/marketplace/assets", quiet, asset)).body.id as string;
+    const second = (await call("POST", "/v1/marketplace/assets", loud, asset)).body.id as string;
+    // 250 newer listings from the same account, copied from its first one.
+    await db.query(`insert into data_assets (id, contributor_org_id, product, title, consent_id, permitted_uses, price_cents, content_hash, created_at)
+      select 'ast_flood_' || n, contributor_org_id, product, title, consent_id, permitted_uses, price_cents, content_hash, now() + (n || ' seconds')::interval
+      from data_assets, generate_series(1, 250) n where data_assets.id=$1`, [second]);
+
+    const page = (await call("GET", "/v1/marketplace/hrvst/assets", quiet)).body as { id: string }[];
+    expect(page.length).toBe(200);
+    // Still newest first, so the older asset comes last.
+    expect(page[0]!.id).toBe("ast_flood_250");
+    expect(page[199]!.id).toBe(older);
+  });
+
+  it("keeps another buyer's mission visible when one account opens more than a full page", async () => {
+    const quiet = await signup("business"), loud = await signup("business");
+    const older = (await call("POST", "/v1/missions", quiet, mission)).body.missionId as string;
+    const second = (await call("POST", "/v1/missions", loud, mission)).body.missionId as string;
+    await db.query("update missions set status='open'");
+    await db.query(`insert into missions (id, buyer_org_id, product, title, brief, permitted_use, reward_cents, slots, fee_cents, status, created_at)
+      select 'msn_flood_' || n, buyer_org_id, product, title, brief, permitted_use, reward_cents, slots, fee_cents, 'open', now() + (n || ' seconds')::interval
+      from missions, generate_series(1, 250) n where missions.id=$1`, [second]);
+
+    const page = (await call("GET", "/v1/marketplace/hrvst/missions", quiet)).body as { id: string }[];
+    expect(page.length).toBe(200);
+    expect(page[0]!.id).toBe("msn_flood_250");
+    expect(page[199]!.id).toBe(older);
+  });
+});
