@@ -75,8 +75,14 @@ export async function invoiceMilestone(ctx: Ctx, milestoneId: string) {
   });
 }
 
-export const markMilestonePaid = (db: Db, milestoneId: string) =>
-  db.query("update milestones set status='paid', paid_at=now() where id=$1 and status='invoiced'", [milestoneId]);
+/**
+ * Paid only by the invoice on record, or by one that covers the full amount (an invoice that was
+ * sent but never recorded). An empty invoice left behind by a failed attempt settles nothing.
+ */
+export const markMilestonePaid = (db: Db, milestoneId: string, invoiceId: string, paidCents: number) =>
+  db.query(`update milestones set status='paid', paid_at=now(), provider_invoice_id=$2
+    where id=$1 and status in ('pending','invoiced') and (provider_invoice_id=$2 or amount_cents <= $3)`,
+    [milestoneId, invoiceId, paidCents]);
 
 // ------------------------------------------------------------- signed licences
 

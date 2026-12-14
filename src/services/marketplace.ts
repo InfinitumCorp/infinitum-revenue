@@ -6,6 +6,7 @@
  *  - nothing is listed without an active consent for (product, "data_licensing");
  *  - withdrawing consent delists every asset that relied on it;
  *  - buyers can only license an asset for a use the contributor permitted;
+ *  - nobody buys from themselves (own assets or own missions), which would turn a card payment into a payout;
  *  - earnings are held for the product's refund window before they can be paid out.
  */
 import { newId, type Db } from "../db.js";
@@ -14,7 +15,8 @@ import { PURPOSE as ATREST_PURPOSE } from "../crypto/atrest.js";
 import { getMarketplace, PAYOUT_MINIMUM_CENTS } from "../catalog.js";
 import { ensureCustomerId, type Org } from "./billing.js";
 import { paymentFor } from "./refunds.js";
-import type { PaymentProvider } from "../payments.js";
+import { isSolanaAddress } from "./drop.js";
+import { transferOutcomeUnknown, type PaymentProvider } from "../payments.js";
 
 const PURPOSE = "data_licensing";
 
@@ -177,6 +179,7 @@ export const openMissions = (db: Db, product: string) =>
 export async function submitToMission(db: Db, contributor: Org, missionId: string, assetId: string) {
   const [m] = await db.query("select * from missions where id=$1 and status='open'", [missionId]);
   if (!m) fail(404, "mission_unavailable", "Mission is not open");
+  if (m.buyer_org_id === contributor.id) fail(400, "own_mission", "Cannot submit to your own mission");
   const [a] = await db.query(`select a.* from data_assets a where a.id=$1 and a.contributor_org_id=$2 and ${LIVE_ASSET}`, [assetId, contributor.id]);
   if (!a) fail(404, "asset_unavailable", "Asset not found or not listed");
   if (a.product !== m.product || !a.permitted_uses.includes(m.permitted_use))
@@ -198,6 +201,8 @@ export async function reviewSubmission(db: Db, buyer: Org, submissionId: string,
       await tx.query("update mission_submissions set status='rejected' where id=$1", [submissionId]);
       return { status: "rejected" };
     }
+    // Submissions stored before own-mission submissions were refused can still only be rejected.
+    if (s.contributor_org_id === buyer.id) fail(400, "own_mission", "Cannot accept your own submission");
     if (s.slots_filled >= s.slots) fail(409, "mission_full", "All mission slots are filled");
     // A cancelled mission has had its unfilled slots refunded, so nothing is left to pay a reward from.
     if (s.mission_status !== "open") fail(409, "mission_unavailable", "Mission is not open");
@@ -218,6 +223,7 @@ export async function reviewSubmission(db: Db, buyer: Org, submissionId: string,
 /**
  * Cancels a mission and refunds the unspent budget (unfilled slots) plus the matching share of the fee
  * to the buyer's original payment. Rewards already earned for accepted submissions are not refunded.
+ * Money already returned on that payment (partial refund or lost dispute) counts towards the amount due.
  */
 export async function cancelMission(ctx: Ctx, buyer: Org, missionId: string) {
   // Row lock so a double click cannot refund the same unfilled slots twice.
@@ -229,15 +235,15 @@ export async function cancelMission(ctx: Ctx, buyer: Org, missionId: string) {
     await db.query("update missions set status='cancelled' where id=$1", [m.id]);
     const unfilled = m.slots - m.slots_filled;
     // Only funded missions collected money.
-    const refundDue = previousStatus === "open" ? unfilled * Number(m.reward_cents) + Math.floor(Number(m.fee_cents) * unfilled / m.slots) : 0;
+    const unspent = previousStatus === "open" ? unfilled * Number(m.reward_cents) + Math.floor(Number(m.fee_cents) * unfilled / m.slots) : 0;
+    const payment = unspent > 0 ? await paymentFor(db, "mission", m.id) : null;
+    const alreadyReturned = Number(payment?.refunded_cents ?? 0);
+    // Never more than the payment still holds: the provider rejects that, which would leave the mission uncancellable.
+    const refundDue = Math.max(0, unspent - alreadyReturned);
     let refundId: string | null = null;
-    if (refundDue > 0) {
-      const payment = await paymentFor(db, "mission", m.id);
-      if (payment) {
-        refundId = (await ctx.pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: refundDue, idempotencyKey: `mission_cancel_${m.id}` })).id;
-      }
-    }
-    await audit(db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue, refundId });
+    if (payment && refundDue > 0)
+      refundId = (await ctx.pay.refund({ paymentIntentId: payment.payment_intent_id, amountCents: refundDue, idempotencyKey: `mission_cancel_${m.id}` })).id;
+    await audit(db, buyer.id, buyer.id, "mission.cancelled", { missionId, refundDueCents: refundDue, alreadyReturnedCents: alreadyReturned, refundId });
     // refundId is null only when the original payment cannot be matched; the refund then has to be issued manually.
     return { missionId, refundDueCents: refundDue, refundId, refundIssued: refundId !== null || refundDue === 0 };
   });
@@ -261,10 +267,21 @@ export async function earningsBalance(db: Db, orgId: string) {
   return { availableCents: Number(r.available), pendingCents: Number(r.pending) };
 }
 
+/** Whether `address` is well formed for `network`. EVM addresses are checked for shape, not the EIP-55 checksum. */
+function isPayoutAddress(network: string, address: string) {
+  if (network === "solana") return isSolanaAddress(address);
+  // The zero address is a burn address: anything sent there is lost.
+  if (network === "ethereum" || network === "base") return /^0x[0-9a-fA-F]{40}$/.test(address) && !/^0x0{40}$/.test(address);
+  return false;
+}
+
 export async function setupPayoutAccount(ctx: Ctx, org: Org, a: { method: "bank" | "token"; walletAddress?: string; network?: string }) {
   if (a.method === "token") {
     if (!ctx.config.tokenPayoutsEnabled) fail(403, "token_payouts_disabled", "Token payouts are not enabled");
     if (!a.walletAddress || !["ethereum", "base", "solana"].includes(a.network ?? "")) fail(400, "bad_wallet", "walletAddress and network (ethereum|base|solana) are required");
+    // A token transfer cannot be recalled, so a mistyped or wrong-chain address is refused here.
+    if (!isPayoutAddress(a.network!, a.walletAddress!))
+      fail(400, "bad_wallet", `walletAddress is not a valid ${a.network} address`);
     // The wallet address is a financial identifier: inf512-sealed at rest.
     const sealedWallet = await atrestOf(ctx).sealText(ATREST_PURPOSE.payoutWallet, org.id, a.walletAddress);
     await ctx.db.query(`insert into payout_accounts (org_id, method, wallet_address, network) values ($1,'token',$2,$3)
@@ -302,7 +319,7 @@ export async function requestPayout(ctx: Ctx, org: Org) {
     return { id, amountCents: availableCents };
   });
 
-  // Token payouts stay 'pending' until the operator settles them (listPendingTokenPayouts below).
+  // Token payouts stay 'pending' until the operator settles them (listPendingPayouts below).
   if (acct.method === "token") return { ...payout, status: "pending" };
   let sentId: string | undefined;
   try {
@@ -316,31 +333,54 @@ export async function requestPayout(ctx: Ctx, org: Org) {
       await ctx.db.query("update payouts set status='sent', provider_ref=$2 where id=$1", [payout.id, sentId]).catch(() => {});
       throw err;
     }
-    await ctx.db.query("update payouts set status='failed' where id=$1", [payout.id]);
-    await ctx.db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)", [newId("ern"), org.id, payout.amountCents, payout.id]);
+    if (transferOutcomeUnknown(err)) {
+      // The money may have left. Returning the earnings now could pay it twice, so the payout stays
+      // pending (earnings held) until the operator checks Stripe and settles it.
+      console.error("bank transfer unconfirmed", payout.id, err);
+      await ctx.db.query("update payouts set provider_ref=$2 where id=$1", [payout.id, UNCONFIRMED]);
+      await audit(ctx.db, org.id, "payments", "payout.unconfirmed", { payoutId: payout.id, amountCents: payout.amountCents });
+      return { ...payout, status: "pending" };
+    }
+    // Rejected: nothing moved. The status and the returned earnings change together, so a failure in
+    // between leaves the payout pending, where the operator can still settle it (see ABANDONED).
+    await ctx.db.tx(async (db) => {
+      await db.query("update payouts set status='failed' where id=$1", [payout.id]);
+      await db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)", [newId("ern"), org.id, payout.amountCents, payout.id]);
+    });
     throw err;
   }
 }
 
-// ------------------------------------------------------------- token payout settlement (operator)
+// ------------------------------------------------------------- payout settlement (operator)
+
+/** `provider_ref` of a pending bank payout whose transfer may or may not have happened. */
+const UNCONFIRMED = "unconfirmed";
 
 /**
- * Token payouts waiting to be sent on chain, oldest first. The wallet address is
- * opened for this response only; the stored copy stays sealed.
+ * A pending bank payout with no `provider_ref` this old was abandoned: the process stopped before it
+ * could record the transfer's result. Younger ones may still be in flight and are left alone.
  */
-export async function listPendingTokenPayouts(ctx: Ctx) {
-  const rows = await ctx.db.query(`select id, org_id, amount_cents, destination, network, created_at from payouts
-    where method='token' and status='pending' order by created_at, id limit 100`);
+const ABANDONED = "(provider_ref is null and created_at < now() - interval '15 minutes')";
+
+/**
+ * Payouts waiting on the operator, oldest first: token payouts to be sent on chain, and bank
+ * transfers (unconfirmed or abandoned) to be checked in Stripe (search the transfer group for the payout id). A wallet
+ * address is opened for this response only; the stored copy stays sealed.
+ */
+export async function listPendingPayouts(ctx: Ctx) {
+  const rows = await ctx.db.query(`select id, org_id, amount_cents, method, destination, network, created_at from payouts
+    where status='pending' and (method='token' or provider_ref=$1 or ${ABANDONED}) order by created_at, id limit 100`, [UNCONFIRMED]);
   return Promise.all(rows.map(async (r) => ({
-    id: r.id, orgId: r.org_id, amountCents: Number(r.amount_cents), network: r.network, createdAt: r.created_at,
-    walletAddress: await atrestOf(ctx).openText(ATREST_PURPOSE.payoutWallet, r.org_id, r.destination),
+    id: r.id, orgId: r.org_id, amountCents: Number(r.amount_cents), method: r.method, createdAt: r.created_at,
+    ...(r.method === "token" ? { network: r.network,
+      walletAddress: await atrestOf(ctx).openText(ATREST_PURPOSE.payoutWallet, r.org_id, r.destination) } : {}),
   })));
 }
 
-/** Records the on-chain transaction of a pending token payout. Repeating the same txRef is a no-op. */
-export async function markTokenPayoutSent(db: Db, payoutId: string, txRef: string) {
+/** Records the on-chain transaction or Stripe transfer id of a pending payout. Repeating the same txRef is a no-op. */
+export async function markPayoutSent(db: Db, payoutId: string, txRef: string) {
   return db.tx(async (tx) => {
-    const p = await lockTokenPayout(tx, payoutId);
+    const p = await lockManualPayout(tx, payoutId);
     if (p.status === "sent" && p.provider_ref === txRef) return { id: p.id, status: "sent" };
     if (p.status !== "pending") fail(409, "bad_state", `Payout is already ${p.status}`);
     await tx.query("update payouts set status='sent', provider_ref=$2 where id=$1", [p.id, txRef]);
@@ -349,10 +389,10 @@ export async function markTokenPayoutSent(db: Db, payoutId: string, txRef: strin
   });
 }
 
-/** For a token payout that was not and will not be sent: returns the amount to the contributor's earnings. */
-export async function markTokenPayoutFailed(db: Db, payoutId: string, reason: string) {
+/** For a payout that was not and will not be sent: returns the amount to the contributor's earnings. */
+export async function markPayoutFailed(db: Db, payoutId: string, reason: string) {
   return db.tx(async (tx) => {
-    const p = await lockTokenPayout(tx, payoutId);
+    const p = await lockManualPayout(tx, payoutId);
     if (p.status !== "pending") fail(409, "bad_state", `Payout is already ${p.status}`);
     await tx.query("update payouts set status='failed' where id=$1", [p.id]);
     await tx.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)",
@@ -362,8 +402,12 @@ export async function markTokenPayoutFailed(db: Db, payoutId: string, reason: st
   });
 }
 
-/** Bank payouts are settled by the transfer call itself, never by hand. */
-async function lockTokenPayout(tx: Db, payoutId: string) {
-  const [p] = await tx.query("select * from payouts where id=$1 and method='token' for update", [payoutId]);
-  return p ?? fail(404, "payout_not_found", "Token payout not found");
+/**
+ * Bank payouts are settled by the transfer call itself, never by hand, except when its outcome is
+ * unknown or was never recorded. A sent one is matched too, so repeating the operator's request stays a no-op.
+ */
+async function lockManualPayout(tx: Db, payoutId: string) {
+  const [p] = await tx.query(`select * from payouts where id=$1 and (method='token' or provider_ref=$2 or status='sent' or ${ABANDONED})
+    for update`, [payoutId, UNCONFIRMED]);
+  return p ?? fail(404, "payout_not_found", "Payout not found or not settled by hand");
 }

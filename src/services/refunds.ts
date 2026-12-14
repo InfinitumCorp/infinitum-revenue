@@ -5,6 +5,7 @@
  *   licence → the contributor's share is reversed pro rata; a full refund also ends the licence
  *   order   → a full refund marks the order refunded
  *   mission → a full refund cancels an open mission; contributors keep rewards for accepted work
+ *   invoice → the referrer's commission is reversed pro rata
  * Payouts already sent are not clawed back from bank accounts: a reversal makes the earnings
  * balance negative and is recovered from future earnings.
  * The provider does not guarantee event order: a refund or lost dispute that arrives before the
@@ -13,6 +14,7 @@
 import { newId, type Db } from "../db.js";
 import { audit } from "../context.js";
 import { CREDIT_PACKS } from "../catalog.js";
+import type { PaymentProvider } from "../payments.js";
 
 export async function recordPayment(db: Db, p: { paymentIntentId?: string; orgId: string; purpose: string; ref: string; amountCents: number }) {
   if (!p.paymentIntentId) return;
@@ -27,6 +29,44 @@ export const paymentFor = async (db: Db, purpose: string, ref: string) =>
 export const lockPayment = async (db: Db, paymentIntentId: string) => {
   await db.query("select pg_advisory_xact_lock(hashtext($1))", [paymentIntentId]);
 };
+
+/**
+ * Invoice payments are not recorded when they are made (invoice.paid does not name the PaymentIntent),
+ * so the first refund or dispute on one asks the provider which invoice it paid.
+ */
+export async function recordInvoicePayment(db: Db, pay: PaymentProvider, paymentIntentId: string) {
+  const [known] = await db.query("select 1 from payments where payment_intent_id=$1", [paymentIntentId]);
+  if (known) return;
+  const inv = await pay.invoiceForPayment(paymentIntentId);
+  if (!inv || inv.amountCents <= 0) return;
+  const [org] = await db.query("select id from orgs where provider_customer_id=$1", [inv.customerId]);
+  if (org) await recordPayment(db, { paymentIntentId, orgId: org.id, purpose: "invoice", ref: inv.invoiceId, amountCents: inv.amountCents });
+}
+
+/**
+ * Brings the referral commission on an invoice in line with what has been refunded on it. Works from
+ * totals, so it is safe to repeat and it does not matter whether the refund or the commission came first.
+ * Returns the cents reversed by this call.
+ */
+export async function reverseReferralCommission(db: Db, invoiceId: string) {
+  await lockPayment(db, invoiceId);
+  const [credit] = await db.query("select org_id, delta_cents from earnings_ledger where source='referral' and ref=$1", [invoiceId]);
+  if (!credit) return 0;
+  const [paid] = await db.query(`select p.org_id, sum(p.refunded_cents) as refunded from payments p
+    where p.purpose='invoice' and p.ref=$1 group by p.org_id`, [invoiceId]);
+  if (!paid) return 0;
+  const [code] = await db.query(`select r.commission_bps from referral_attributions a
+    join referral_codes r on r.code=a.code where a.org_id=$1`, [paid.org_id]);
+  if (!code) return 0;
+  const target = Math.min(Number(credit.delta_cents), Math.floor((Number(paid.refunded) * code.commission_bps) / 10000));
+  const prefix = `referral:${invoiceId}:`;
+  const [done] = await db.query("select coalesce(-sum(delta_cents),0)::bigint as cents from earnings_ledger where source='reversal' and starts_with(ref, $1)", [prefix]);
+  const delta = target - Number(done!.cents);
+  if (delta <= 0) return 0;
+  await db.query(`insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)
+    on conflict (source, ref) do nothing`, [newId("ern"), credit.org_id, -delta, prefix + target]);
+  return delta;
+}
 
 /**
  * Money already returned on a payment before it was recorded: the highest cumulative refund seen
@@ -87,6 +127,9 @@ export async function applyRefund(db: Db, a: { paymentIntentId: string; cumulati
       break;
     case "mission":
       if (full) await db.query("update missions set status='cancelled' where id=$1 and status in ('open','pending_funding')", [p.ref]);
+      break;
+    case "invoice":
+      detail.commissionReversedCents = await reverseReferralCommission(db, p.ref);
       break;
   }
   await audit(db, p.org_id, "payments", "refund.applied", detail);

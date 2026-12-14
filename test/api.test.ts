@@ -68,6 +68,43 @@ describe("$FIRM Suite", () => {
   });
 });
 
+describe("subscription events delivered out of order", () => {
+  const setup = async () => {
+    const { apiKey, orgId } = await signup("Grace", "individual");
+    const send = (status: string) => webhook({ kind: "subscription.updated", orgId, planId: "cumulus_drive_200", status, quantity: 1,
+      providerSubscriptionId: "sub_order", periodStart: new Date(), periodEnd: new Date(Date.now() + 864e5), cancelAtPeriodEnd: false } as any);
+    const failed = () => webhook({ kind: "invoice.failed", invoiceId: "in_late", customerId: "cus_x", providerSubscriptionId: "sub_order" } as any);
+    const stored = async () => (await db.query("select status from subscriptions where provider_subscription_id='sub_order'"))[0]!.status;
+    const plan = async () => (await call("GET", "/v1/me/entitlements", apiKey)).body.products.find((p: any) => p.product === "cumulus").plan;
+    return { send, failed, stored, plan };
+  };
+
+  it("never brings a cancelled subscription back", async () => {
+    const { send, failed, stored, plan } = await setup();
+    await send("active");
+    await send("canceled");
+    await send("active");
+    await failed();
+    await send("past_due");
+    expect(await stored()).toBe("canceled");
+    expect(await plan()).not.toBe("cumulus_drive_200");
+  });
+
+  it("ignores a late 'incomplete' but still follows real status changes", async () => {
+    const { send, failed, stored, plan } = await setup();
+    await send("incomplete");
+    await failed();
+    expect(await stored()).toBe("incomplete");
+    await send("active");
+    await send("incomplete");
+    expect(await plan()).toBe("cumulus_drive_200");
+    await failed();
+    expect(await stored()).toBe("past_due");
+    await send("active");
+    expect(await stored()).toBe("active");
+  });
+});
+
 describe("usage, free tiers and prepaid credits", () => {
   it("allows free allowance, blocks beyond it, then draws on credits; idempotent", async () => {
     const { apiKey, orgId } = await signup("Ada", "individual");
@@ -225,6 +262,46 @@ describe("hardware", () => {
   });
 });
 
+describe("invoice settlement", () => {
+  const paid = (orgId: string, invoiceId: string, amountCents: number, metadata: Record<string, string>) =>
+    webhook({ kind: "invoice.paid", invoiceId, customerId: `cus_${orgId}`, amountCents, metadata } as any);
+
+  it("does not settle an order balance from an empty or partial invoice left by a failed attempt", async () => {
+    const { apiKey, orgId } = await signup("Ops");
+    const o = await call("POST", "/v1/orders", apiKey, { items: [{ sku: "orbis_kit", quantity: 2 }] });
+    const order_id = o.body.orderId as string;
+    await webhook({ kind: "checkout.completed", sessionId: "cs", purpose: "order", ref: order_id, orgId, amountCents: 99960 } as any);
+    const status = async () => (await call("GET", "/v1/orders", apiKey)).body[0].status;
+
+    await paid(orgId, "in_orphan", 0, { order_id });
+    expect(await status()).toBe("deposit_paid");
+    const inv = await call("POST", `/v1/admin/orders/${order_id}/invoice-balance`, ADMIN);
+    await paid(orgId, "in_orphan_2", 100, { order_id });
+    expect(await status()).toBe("deposit_paid");
+    // The recorded invoice settles it, even when nothing was charged (paid out of band in Stripe).
+    await paid(orgId, inv.body.id, 0, { order_id });
+    expect(await status()).toBe("paid");
+  });
+
+  it("settles a milestone only from its own invoice or one covering the full amount", async () => {
+    const corp = await signup("Corp");
+    const e = await call("POST", "/v1/admin/engagements", ADMIN, { orgId: corp.orgId, practice: "training", title: "t",
+      milestones: [{ title: "m1", amountCents: 5000 }, { title: "m2", amountCents: 7000 }] });
+    const [a, b] = e.body.milestones;
+    const statuses = async () => (await call("GET", "/v1/engagements", corp.apiKey)).body[0].milestones.map((m: any) => m.status);
+
+    const inv = await call("POST", `/v1/admin/milestones/${a.id}/invoice`, ADMIN);
+    await paid(corp.orgId, "in_orphan", 0, { milestone_id: a.id });
+    await paid(corp.orgId, "in_orphan_2", 0, { milestone_id: b.id });
+    expect(await statuses()).toEqual(["invoiced", "pending"]);
+    await paid(corp.orgId, inv.body.id, 0, { milestone_id: a.id });
+    // Sent but never recorded, then paid in full: it must count, or the client is billed again.
+    await paid(corp.orgId, "in_unrecorded", 7000, { milestone_id: b.id });
+    expect(await statuses()).toEqual(["paid", "paid"]);
+    expect((await call("POST", `/v1/admin/milestones/${b.id}/invoice`, ADMIN)).body.error.code).toBe("bad_state");
+  });
+});
+
 describe("data marketplace", () => {
   it("requires consent, splits revenue, holds earnings, delists on withdrawal", async () => {
     const seller = await signup("Seller", "individual");
@@ -358,6 +435,43 @@ describe("contracts, licences, referrals", () => {
     await call("POST", "/v1/billing/portal", referred.apiKey); // creates the customer
     await webhook({ kind: "invoice.paid", invoiceId: "in_r", customerId: `cus_${referred.orgId}`, amountCents: 9900, metadata: {} } as any);
     expect((await call("GET", "/v1/earnings", partner.apiKey)).body.pendingCents).toBe(1980);
+  });
+
+  const referredPair = async () => {
+    const partner = await signup("Partner");
+    await call("POST", "/v1/referral-codes", partner.apiKey, { code: "veil-launch" });
+    const referred = await signup("NewCo", "business", "veil-launch");
+    await call("POST", "/v1/billing/portal", referred.apiKey);
+    pay.invoicePayments.set("pi_r", { invoiceId: "in_r", customerId: `cus_${referred.orgId}`, amountCents: 9900 });
+    const paid = () => webhook({ kind: "invoice.paid", invoiceId: "in_r", customerId: `cus_${referred.orgId}`, amountCents: 9900, metadata: {} } as any);
+    const net = async () => Number((await db.query("select coalesce(sum(delta_cents),0)::bigint as c from earnings_ledger where org_id=$1", [partner.orgId]))[0]!.c);
+    return { paid, net };
+  };
+  const refund = (amountCents: number) => webhook({ kind: "charge.refunded", paymentIntentId: "pi_r", amountCents } as any);
+
+  it("reverses referral commission pro rata when a referred invoice is refunded", async () => {
+    const { paid, net } = await referredPair();
+    await paid();
+    expect((await refund(3300)).refund.commissionReversedCents).toBe(660);
+    expect(await net()).toBe(1320);
+    expect((await refund(3300)).refund.applied).toBe(false);
+    await refund(9900);
+    expect(await net()).toBe(0);
+  });
+
+  it("reverses referral commission when the refund arrives before invoice.paid", async () => {
+    const { paid, net } = await referredPair();
+    await refund(9900);
+    expect(await net()).toBe(0);
+    await paid();
+    expect(await net()).toBe(0);
+  });
+
+  it("reverses referral commission on a lost dispute", async () => {
+    const { paid, net } = await referredPair();
+    await paid();
+    await webhook({ kind: "dispute.lost", paymentIntentId: "pi_r", amountCents: 9900 } as any);
+    expect(await net()).toBe(0);
   });
 });
 

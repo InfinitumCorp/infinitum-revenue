@@ -85,6 +85,7 @@ Country and site-category annotation for cyber review uses the v2fly `geoip.dat`
 
 1. `STRIPE_SECRET_KEY=sk_test_... npm run stripe:sync` creates products, prices (lookup keys `inf_<plan>`) and billing meters. Run it again whenever you change `src/catalog.ts`.
 2. In Stripe, add a webhook to `https://<api>/v1/webhooks/payments` for `checkout.session.completed`, `checkout.session.async_payment_succeeded` (delayed payment methods such as bank debits), `customer.subscription.*`, `invoice.paid`, `invoice.payment_failed`, `charge.refunded` and `charge.dispute.closed`. Enable Connect (Express) for contributor payouts.
+   Events may arrive in any order: a `canceled` or `incomplete_expired` subscription never becomes live again, and a late `incomplete` is ignored.
 3. Set the secrets above, apply the Supabase migration, then deploy with `npm run deploy` (production, which needs sign-off first).
 
 ## API
@@ -112,9 +113,9 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `GET /v1/marketplace/:product/assets` | Browse live assets |
 | `POST /v1/marketplace/assets/:id/licence` | Buy a licence for a permitted use |
 | `POST /v1/missions`, `GET /v1/marketplace/:product/missions` | Post / browse buyer-funded missions |
-| `POST /v1/missions/:id/submissions`, `POST /v1/submissions/:id/review`, `POST /v1/missions/:id/cancel` | Mission workflow |
-| `GET /v1/earnings`, `POST /v1/payout-account`, `POST /v1/payouts` | Contributor / partner earnings and payouts |
-| `GET /v1/admin/payouts/pending`, `POST /v1/admin/payouts/:id/sent`, `POST /v1/admin/payouts/:id/failed` | Operator: token payouts waiting to be sent on chain (wallet as requested); record the `txRef`, or fail it with a `reason` to return the earnings |
+| `POST /v1/missions/:id/submissions`, `POST /v1/submissions/:id/review`, `POST /v1/missions/:id/cancel` | Mission workflow. A buyer can't submit to, or accept from, their own mission (400 `own_mission`) |
+| `GET /v1/earnings`, `POST /v1/payout-account`, `POST /v1/payouts` | Contributor / partner earnings and payouts. A token account needs a `walletAddress` well formed for its `network` (Solana: base58, 32 bytes; `ethereum` / `base`: `0x` + 40 hex, not the zero address; no EIP-55 checksum check), else 400 `bad_wallet` |
+| `GET /v1/admin/payouts/pending`, `POST /v1/admin/payouts/:id/sent`, `POST /v1/admin/payouts/:id/failed` | Operator: token payouts waiting to be sent on chain (wallet as requested) and unconfirmed or abandoned bank transfers (`method: "bank"`); record the `txRef`, or fail it with a `reason` to return the earnings |
 | `POST /v1/referral-codes` | Create a partner code |
 | `GET /v1/engagements` | Client view of engagements and milestones |
 | `POST /v1/licences/verify`, `GET /v1/licences/public-key` | Verify a signed licence (devices can verify offline with the public key) |
@@ -127,9 +128,13 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 ## Known gaps
 
 - Refunds and lost disputes are reversed automatically (credits clawed back, contributor share reversed, licence/order/mission closed on a full refund). Money already paid out to a contributor is not pulled back from their bank; it becomes a negative balance recovered from future earnings.
+- A refund or lost dispute on an invoice payment also reverses the referrer's commission pro rata (the invoice is looked up in Stripe, so the API key needs read access to invoice payments). It does not change the order, milestone or subscription the invoice paid for.
+- An order balance or milestone is marked paid only by its recorded invoice, or by a payment covering the full amount due. An invoice that fails part way is deleted or voided; if that also fails, its id is logged so it can be voided in Stripe.
 - A mission cancelled before its Checkout payment arrives is refunded in full when the payment lands.
 - Stripe can deliver a refund or lost dispute before the checkout event. It is kept in the audit log (`refund.unmatched`) and applied when the payment is recorded, so the purchase is fulfilled and then reversed.
-- Cancelling a mission refunds the unspent budget automatically; if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
+- Cancelling a mission refunds the unspent budget automatically, less anything already returned on that payment (partial refund or lost dispute); if the original payment can't be matched, the response says `refundIssued: false` and the refund must be issued manually.
+- A bank transfer that ends in a connection error or a Stripe server error may still have happened. The payout stays `pending` with the earnings held; look up the payout id (the transfer group) in Stripe, then record the transfer id through `.../sent`, or `.../failed` if there is none.
+- If the process stops before it records a bank transfer's result, the payout stays `pending`. After 15 minutes it appears in the same operator list; check Stripe and settle it the same way.
 - On-chain sending (token payouts via FIRM Wallet) is not automated: token payouts stay `pending` until the operator sends them and records the result through `/v1/admin/payouts`.
 - No end-user UI; this is the API the site and products call.
 - Not yet run against live Stripe; the Stripe adapter is typechecked, but only the fake provider is exercised by tests.

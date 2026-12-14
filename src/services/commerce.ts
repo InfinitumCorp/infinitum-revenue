@@ -62,8 +62,11 @@ export async function invoiceOrderBalance(ctx: Ctx, orderId: string) {
   });
 }
 
-export async function markOrderBalancePaid(db: Db, orderId: string) {
-  await db.query("update orders set status='paid', balance_cents=0 where id=$1 and status='deposit_paid'", [orderId]);
+/** Same rule as milestones: the recorded balance invoice, or a payment covering the whole balance. */
+export async function markOrderBalancePaid(db: Db, orderId: string, invoiceId: string, paidCents: number) {
+  await db.query(`update orders set status='paid', balance_cents=0, balance_invoice_id=$2
+    where id=$1 and status='deposit_paid' and (balance_invoice_id=$2 or balance_cents <= $3)`,
+    [orderId, invoiceId, paidCents]);
 }
 
 export async function markOrderFulfilled(ctx: Ctx, orderId: string) {

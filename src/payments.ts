@@ -7,6 +7,9 @@ import { METERS, PLANS, HARDWARE, getPlan } from "./catalog.js";
 
 export interface LineItem { name: string; amountCents: number; quantity: number }
 
+/** amountCents is what this PaymentIntent paid towards the invoice. */
+export interface InvoiceForPayment { invoiceId: string; customerId: string; amountCents: number }
+
 export type PaymentEvent =
   | { kind: "subscription.updated"; eventId: string; providerSubscriptionId: string; orgId: string; planId: string;
       status: string; quantity: number; periodStart: Date | null; periodEnd: Date | null; cancelAtPeriodEnd: boolean }
@@ -32,10 +35,19 @@ export interface PaymentProvider {
   connectOnboarding(a: { existingAccountId?: string | null; email?: string | null; returnUrl: string }): Promise<{ accountId: string; url: string }>;
   transfer(a: { destination: string; amountCents: number; idempotencyKey: string }): Promise<{ id: string }>;
   refund(a: { paymentIntentId: string; amountCents: number; idempotencyKey: string }): Promise<{ id: string }>;
+  /** The invoice a PaymentIntent paid, or null when it did not pay exactly one invoice. */
+  invoiceForPayment(paymentIntentId: string): Promise<InvoiceForPayment | null>;
   parseWebhook(rawBody: string, signature: string | undefined): Promise<PaymentEvent>;
 }
 
 // ---------------------------------------------------------------- Stripe
+
+/**
+ * True when a failed `transfer` may still have moved the money: the connection dropped or Stripe
+ * answered with a server error or an in-flight conflict. Rejections (4xx) did not move anything.
+ */
+export const transferOutcomeUnknown = (err: unknown) =>
+  err instanceof Stripe.errors.StripeConnectionError || err instanceof Stripe.errors.StripeAPIError;
 
 export const lookupKey = (id: string) => `inf_${id}`;
 export const meterLookupKey = (meterId: string) => `inf_meter_${meterId}`;
@@ -115,15 +127,35 @@ export class StripePayments implements PaymentProvider {
     return { id: s.id, url: s.url! };
   }
 
+  /**
+   * The draft stays inert (auto_advance off) until it carries its line item, and any failure
+   * discards it: otherwise Stripe would finalise an empty invoice on its own, or a retry would
+   * leave the customer holding two payable invoices.
+   */
   async sendInvoice(a: Parameters<PaymentProvider["sendInvoice"]>[0]) {
     const inv = await this.stripe.invoices.create({
       customer: a.customerId, collection_method: "send_invoice", days_until_due: a.dueDays,
-      metadata: a.metadata, auto_advance: true,
+      metadata: a.metadata, auto_advance: false,
     });
-    await this.stripe.invoiceItems.create({ customer: a.customerId, invoice: inv.id, amount: a.amountCents, currency: "usd", description: a.description });
-    const sent = await this.stripe.invoices.finalizeInvoice(inv.id!);
-    await this.stripe.invoices.sendInvoice(sent.id!);
-    return { id: sent.id!, url: sent.hosted_invoice_url ?? "" };
+    try {
+      await this.stripe.invoiceItems.create({ customer: a.customerId, invoice: inv.id, amount: a.amountCents, currency: "usd", description: a.description });
+      const sent = await this.stripe.invoices.finalizeInvoice(inv.id!, { auto_advance: true });
+      await this.stripe.invoices.sendInvoice(sent.id!);
+      return { id: sent.id!, url: sent.hosted_invoice_url ?? "" };
+    } catch (err) {
+      await this.discardInvoice(inv.id!);
+      throw err;
+    }
+  }
+
+  /** A draft can only be deleted and a finalised invoice only voided, and we may not know which it is. */
+  private async discardInvoice(id: string) {
+    try {
+      await this.stripe.invoices.del(id);
+    } catch {
+      try { await this.stripe.invoices.voidInvoice(id); }
+      catch (err) { console.error("could not discard a failed invoice; void it in Stripe", id, err); }
+    }
   }
 
   async reportUsage(a: Parameters<PaymentProvider["reportUsage"]>[0]) {
@@ -153,7 +185,8 @@ export class StripePayments implements PaymentProvider {
 
   async transfer(a: Parameters<PaymentProvider["transfer"]>[0]) {
     const t = await this.stripe.transfers.create(
-      { amount: a.amountCents, currency: "usd", destination: a.destination },
+      // transfer_group carries the payout id, so an unconfirmed payout can be looked up in Stripe.
+      { amount: a.amountCents, currency: "usd", destination: a.destination, transfer_group: a.idempotencyKey },
       { idempotencyKey: a.idempotencyKey });
     return { id: t.id };
   }
@@ -163,6 +196,17 @@ export class StripePayments implements PaymentProvider {
       { payment_intent: a.paymentIntentId, amount: a.amountCents },
       { idempotencyKey: a.idempotencyKey });
     return { id: r.id };
+  }
+
+  async invoiceForPayment(paymentIntentId: string) {
+    const res = await this.stripe.invoicePayments.list({
+      payment: { type: "payment_intent", payment_intent: paymentIntentId }, status: "paid", limit: 2, expand: ["data.invoice"],
+    });
+    const [hit] = res.data;
+    if (!hit || res.data.length > 1) return null;
+    const inv = hit.invoice as Stripe.Invoice;
+    const customerId = typeof inv.customer === "string" ? inv.customer : inv.customer?.id;
+    return customerId ? { invoiceId: inv.id!, customerId, amountCents: hit.amount_paid ?? 0 } : null;
   }
 
   async parseWebhook(rawBody: string, signature: string | undefined): Promise<PaymentEvent> {
@@ -271,6 +315,9 @@ export class FakePayments implements PaymentProvider {
   async reportUsage(a: any) { this.rec("reportUsage", a, undefined); }
   async billingPortal(c: string, returnUrl: string) { return this.rec("billingPortal", { customerId: c, returnUrl }, `https://pay.test/portal/${c}`); }
   async connectOnboarding(a: any) { const accountId = a.existingAccountId ?? this.id("acct"); return this.rec("connectOnboarding", a, { accountId, url: `https://pay.test/connect/${accountId}` }); }
+  /** Tests register the invoices their PaymentIntents paid. */
+  invoicePayments = new Map<string, InvoiceForPayment>();
+  async invoiceForPayment(paymentIntentId: string) { return this.invoicePayments.get(paymentIntentId) ?? null; }
   async transfer(a: any) { return this.rec("transfer", a, { id: this.id("tr") }); }
   async refund(a: any) { return this.rec("refund", a, { id: this.id("re") }); }
   /** Test webhooks are plain JSON PaymentEvents; the signature must equal "test". */

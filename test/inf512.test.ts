@@ -275,12 +275,12 @@ describe("round-trip through the real call path (sealed fields at rest)", () => 
     const { orgId, apiKey } = await res.json() as any;
     await payApp.request("/v1/payout-account", { method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({ method: "token", walletAddress: "FirmWalletSolanaAddr1111111111111111111", network: "solana" }) });
+      body: JSON.stringify({ method: "token", walletAddress: "So11111111111111111111111111111111111111112", network: "solana" }) });
     const [row] = await db.query<{ wallet_address: string; method: string }>(
       "select wallet_address, method from payout_accounts where org_id=$1", [orgId]);
     expect(row.method).toBe("token");
     expect(row.wallet_address).toMatch(/^inf5:/);
-    expect(row.wallet_address).not.toContain("FirmWallet");
+    expect(row.wallet_address).not.toContain("So11111111111111111111111111111111111111112");
   });
 });
 

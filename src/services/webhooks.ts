@@ -5,7 +5,7 @@ import { applyCreditTopup, upsertSubscription } from "./billing.js";
 import { markOrderBalancePaid, markOrderCheckoutPaid } from "./commerce.js";
 import { activateLicence, fundMission } from "./marketplace.js";
 import { applyReferralCommission, markMilestonePaid } from "./contracts.js";
-import { applyRefund, earlyReturnedCents, lockPayment, recordPayment } from "./refunds.js";
+import { applyRefund, earlyReturnedCents, lockPayment, recordInvoicePayment, recordPayment, reverseReferralCommission } from "./refunds.js";
 
 export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
   return ctx.db.tx(async (db) => {
@@ -29,21 +29,28 @@ export async function handlePaymentEvent(ctx: Ctx, e: PaymentEvent) {
         break;
       }
       case "invoice.paid": {
-        if (e.metadata.milestone_id) await markMilestonePaid(db, e.metadata.milestone_id);
-        if (e.metadata.order_id) await markOrderBalancePaid(db, e.metadata.order_id);
+        if (e.metadata.milestone_id) await markMilestonePaid(db, e.metadata.milestone_id, e.invoiceId, e.amountCents);
+        if (e.metadata.order_id) await markOrderBalancePaid(db, e.metadata.order_id, e.invoiceId, e.amountCents);
         const [org] = await db.query("select id from orgs where provider_customer_id=$1", [e.customerId]);
-        if (org && e.amountCents > 0) await applyReferralCommission(db, org.id, e.invoiceId, e.amountCents);
+        if (org && e.amountCents > 0) {
+          await applyReferralCommission(db, org.id, e.invoiceId, e.amountCents);
+          await reverseReferralCommission(db, e.invoiceId); // a refund may have been delivered first
+        }
         break;
       }
       case "invoice.failed":
+        // Only a running subscription becomes past_due: a late failure must not revive an ended one.
         if (e.providerSubscriptionId)
-          await db.query("update subscriptions set status='past_due', updated_at=now() where provider_subscription_id=$1", [e.providerSubscriptionId]);
+          await db.query(`update subscriptions set status='past_due', updated_at=now()
+            where provider_subscription_id=$1 and status in ('active','trialing')`, [e.providerSubscriptionId]);
         break;
       case "charge.refunded":
         await lockPayment(db, e.paymentIntentId);
+        await recordInvoicePayment(db, ctx.pay, e.paymentIntentId);
         return { duplicate: false, refund: await applyRefund(db, { paymentIntentId: e.paymentIntentId, cumulativeCents: e.amountCents, eventId: e.eventId }) };
       case "dispute.lost": {
         await lockPayment(db, e.paymentIntentId);
+        await recordInvoicePayment(db, ctx.pay, e.paymentIntentId);
         const [p] = await db.query("select refunded_cents from payments where payment_intent_id=$1", [e.paymentIntentId]);
         const cumulative = Number(p?.refunded_cents ?? 0) + e.amountCents;
         return { duplicate: false, refund: await applyRefund(db, { paymentIntentId: e.paymentIntentId, cumulativeCents: cumulative, eventId: e.eventId, dispute: true }) };
