@@ -436,6 +436,43 @@ describe("contracts, licences, referrals", () => {
     await webhook({ kind: "invoice.paid", invoiceId: "in_r", customerId: `cus_${referred.orgId}`, amountCents: 9900, metadata: {} } as any);
     expect((await call("GET", "/v1/earnings", partner.apiKey)).body.pendingCents).toBe(1980);
   });
+
+  const referredPair = async () => {
+    const partner = await signup("Partner");
+    await call("POST", "/v1/referral-codes", partner.apiKey, { code: "veil-launch" });
+    const referred = await signup("NewCo", "business", "veil-launch");
+    await call("POST", "/v1/billing/portal", referred.apiKey);
+    pay.invoicePayments.set("pi_r", { invoiceId: "in_r", customerId: `cus_${referred.orgId}`, amountCents: 9900 });
+    const paid = () => webhook({ kind: "invoice.paid", invoiceId: "in_r", customerId: `cus_${referred.orgId}`, amountCents: 9900, metadata: {} } as any);
+    const net = async () => Number((await db.query("select coalesce(sum(delta_cents),0)::bigint as c from earnings_ledger where org_id=$1", [partner.orgId]))[0]!.c);
+    return { paid, net };
+  };
+  const refund = (amountCents: number) => webhook({ kind: "charge.refunded", paymentIntentId: "pi_r", amountCents } as any);
+
+  it("reverses referral commission pro rata when a referred invoice is refunded", async () => {
+    const { paid, net } = await referredPair();
+    await paid();
+    expect((await refund(3300)).refund.commissionReversedCents).toBe(660);
+    expect(await net()).toBe(1320);
+    expect((await refund(3300)).refund.applied).toBe(false);
+    await refund(9900);
+    expect(await net()).toBe(0);
+  });
+
+  it("reverses referral commission when the refund arrives before invoice.paid", async () => {
+    const { paid, net } = await referredPair();
+    await refund(9900);
+    expect(await net()).toBe(0);
+    await paid();
+    expect(await net()).toBe(0);
+  });
+
+  it("reverses referral commission on a lost dispute", async () => {
+    const { paid, net } = await referredPair();
+    await paid();
+    await webhook({ kind: "dispute.lost", paymentIntentId: "pi_r", amountCents: 9900 } as any);
+    expect(await net()).toBe(0);
+  });
 });
 
 describe("refunds and disputes", () => {

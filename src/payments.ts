@@ -7,6 +7,9 @@ import { METERS, PLANS, HARDWARE, getPlan } from "./catalog.js";
 
 export interface LineItem { name: string; amountCents: number; quantity: number }
 
+/** amountCents is what this PaymentIntent paid towards the invoice. */
+export interface InvoiceForPayment { invoiceId: string; customerId: string; amountCents: number }
+
 export type PaymentEvent =
   | { kind: "subscription.updated"; eventId: string; providerSubscriptionId: string; orgId: string; planId: string;
       status: string; quantity: number; periodStart: Date | null; periodEnd: Date | null; cancelAtPeriodEnd: boolean }
@@ -32,6 +35,8 @@ export interface PaymentProvider {
   connectOnboarding(a: { existingAccountId?: string | null; email?: string | null; returnUrl: string }): Promise<{ accountId: string; url: string }>;
   transfer(a: { destination: string; amountCents: number; idempotencyKey: string }): Promise<{ id: string }>;
   refund(a: { paymentIntentId: string; amountCents: number; idempotencyKey: string }): Promise<{ id: string }>;
+  /** The invoice a PaymentIntent paid, or null when it did not pay exactly one invoice. */
+  invoiceForPayment(paymentIntentId: string): Promise<InvoiceForPayment | null>;
   parseWebhook(rawBody: string, signature: string | undefined): Promise<PaymentEvent>;
 }
 
@@ -193,6 +198,17 @@ export class StripePayments implements PaymentProvider {
     return { id: r.id };
   }
 
+  async invoiceForPayment(paymentIntentId: string) {
+    const res = await this.stripe.invoicePayments.list({
+      payment: { type: "payment_intent", payment_intent: paymentIntentId }, status: "paid", limit: 2, expand: ["data.invoice"],
+    });
+    const [hit] = res.data;
+    if (!hit || res.data.length > 1) return null;
+    const inv = hit.invoice as Stripe.Invoice;
+    const customerId = typeof inv.customer === "string" ? inv.customer : inv.customer?.id;
+    return customerId ? { invoiceId: inv.id!, customerId, amountCents: hit.amount_paid ?? 0 } : null;
+  }
+
   async parseWebhook(rawBody: string, signature: string | undefined): Promise<PaymentEvent> {
     if (!signature) throw new Error("missing stripe-signature");
     const e = await this.stripe.webhooks.constructEventAsync(rawBody, signature, this.webhookSecret);
@@ -299,6 +315,9 @@ export class FakePayments implements PaymentProvider {
   async reportUsage(a: any) { this.rec("reportUsage", a, undefined); }
   async billingPortal(c: string, returnUrl: string) { return this.rec("billingPortal", { customerId: c, returnUrl }, `https://pay.test/portal/${c}`); }
   async connectOnboarding(a: any) { const accountId = a.existingAccountId ?? this.id("acct"); return this.rec("connectOnboarding", a, { accountId, url: `https://pay.test/connect/${accountId}` }); }
+  /** Tests register the invoices their PaymentIntents paid. */
+  invoicePayments = new Map<string, InvoiceForPayment>();
+  async invoiceForPayment(paymentIntentId: string) { return this.invoicePayments.get(paymentIntentId) ?? null; }
   async transfer(a: any) { return this.rec("transfer", a, { id: this.id("tr") }); }
   async refund(a: any) { return this.rec("refund", a, { id: this.id("re") }); }
   /** Test webhooks are plain JSON PaymentEvents; the signature must equal "test". */

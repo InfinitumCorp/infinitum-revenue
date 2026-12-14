@@ -128,6 +128,7 @@ features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 ## Known gaps
 
 - Refunds and lost disputes are reversed automatically (credits clawed back, contributor share reversed, licence/order/mission closed on a full refund). Money already paid out to a contributor is not pulled back from their bank; it becomes a negative balance recovered from future earnings.
+- A refund or lost dispute on an invoice payment also reverses the referrer's commission pro rata (the invoice is looked up in Stripe, so the API key needs read access to invoice payments). It does not change the order, milestone or subscription the invoice paid for.
 - An order balance or milestone is marked paid only by its recorded invoice, or by a payment covering the full amount due. An invoice that fails part way is deleted or voided; if that also fails, its id is logged so it can be voided in Stripe.
 - A mission cancelled before its Checkout payment arrives is refunded in full when the payment lands.
 - Stripe can deliver a refund or lost dispute before the checkout event. It is kept in the audit log (`refund.unmatched`) and applied when the payment is recorded, so the purchase is fulfilled and then reversed.

@@ -49,3 +49,23 @@ describe("Stripe invoicing", () => {
     expect(log.mock.calls[0]).toContain("in_1");
   });
 });
+
+describe("Stripe invoice lookup for a payment", () => {
+  const lookup = (data: unknown[]) => {
+    const list = vi.fn(async (_params: unknown) => ({ data }));
+    const stripe = { invoicePayments: { list } } as unknown as Stripe;
+    return { list, result: new StripePayments(stripe, "whsec_test_offline").invoiceForPayment("pi_1") };
+  };
+  const hit = { amount_paid: 500, invoice: { id: "in_1", customer: "cus_1" } };
+
+  it("returns the invoice a PaymentIntent paid", async () => {
+    const t = lookup([hit]);
+    expect(await t.result).toEqual({ invoiceId: "in_1", customerId: "cus_1", amountCents: 500 });
+    expect(t.list.mock.calls[0]![0]).toMatchObject({ payment: { type: "payment_intent", payment_intent: "pi_1" }, status: "paid" });
+  });
+
+  it("returns nothing unless the payment paid exactly one invoice", async () => {
+    expect(await lookup([]).result).toBeNull();
+    expect(await lookup([hit, hit]).result).toBeNull();
+  });
+});
