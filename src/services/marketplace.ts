@@ -174,7 +174,7 @@ export async function fundMission(db: Db, pay: Pick<PaymentProvider, "refund">, 
 
 export const openMissions = (db: Db, product: string) =>
   db.query(`select id, product, title, brief, permitted_use, reward_cents, slots, slots_filled from missions
-    where product=$1 and status='open' order by created_at desc`, [product]);
+    where product=$1 and status='open' order by created_at desc limit 200`, [product]);
 
 export async function submitToMission(db: Db, contributor: Org, missionId: string, assetId: string) {
   const [m] = await db.query("select * from missions where id=$1 and status='open'", [missionId]);
