@@ -142,6 +142,21 @@ describe("bank transfers with an unknown outcome", () => {
     expect((await pending()).body).toEqual([]);
   });
 
+  it("keeps a rejected payout recoverable when returning the earnings fails", async () => {
+    const failingReversal = (d: Db): Db => ({ ...d,
+      query: (q: string, p?: unknown[]) => q.includes("'reversal'") ? Promise.reject(new Error("db down")) : d.query<any>(q, p),
+      tx: (fn) => d.tx((t) => fn(failingReversal(t))) });
+    ctx.db = failingReversal(db);
+    const { apiKey, id, res, status } = await failedTransfer(new Stripe.errors.StripeInvalidRequestError({ message: "no capability" } as any));
+    expect(res.status).toBe(500);
+    // Neither write happened, so the payout is not left 'failed' with the earnings still taken.
+    expect(status).toBe("pending");
+    ctx.db = db;
+    await db.query("update payouts set created_at = now() - interval '16 minutes' where id=$1", [id]);
+    expect((await call("POST", `/v1/admin/payouts/${id}/failed`, ADMIN, { reason: "rejected by Stripe" })).status).toBe(200);
+    expect(await available(apiKey)).toBe(5000);
+  });
+
   it("lets the operator record that the transfer did happen", async () => {
     const { apiKey, id } = await failedTransfer(new Stripe.errors.StripeConnectionError({ message: "timeout" } as any));
     for (let i = 0; i < 2; i++)

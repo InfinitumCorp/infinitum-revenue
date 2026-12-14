@@ -341,8 +341,12 @@ export async function requestPayout(ctx: Ctx, org: Org) {
       await audit(ctx.db, org.id, "payments", "payout.unconfirmed", { payoutId: payout.id, amountCents: payout.amountCents });
       return { ...payout, status: "pending" };
     }
-    await ctx.db.query("update payouts set status='failed' where id=$1", [payout.id]);
-    await ctx.db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)", [newId("ern"), org.id, payout.amountCents, payout.id]);
+    // Rejected: nothing moved. The status and the returned earnings change together, so a failure in
+    // between leaves the payout pending, where the operator can still settle it (see ABANDONED).
+    await ctx.db.tx(async (db) => {
+      await db.query("update payouts set status='failed' where id=$1", [payout.id]);
+      await db.query("insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)", [newId("ern"), org.id, payout.amountCents, payout.id]);
+    });
     throw err;
   }
 }
