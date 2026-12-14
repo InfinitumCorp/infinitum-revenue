@@ -216,14 +216,19 @@ export async function register(ctx: Ctx, input: { wallet: string; picks: string[
   }
 
   const hash = input.ip ? ipHash(ctx, input.ip) : null;
-  if (hash) {
-    const [r] = await db.query<{ n: string }>(
-      "select count(*)::text as n from drop_registrations where ip_hash = $1 and created_at > now() - interval '24 hours'", [hash]);
-    if (Number(r?.n ?? 0) >= MAX_NEW_PER_IP_PER_DAY) fail(429, "too_many_wallets", "Too many wallets registered from this connection today. Try again tomorrow.");
-  }
-  const [inserted] = await db.query(
+  const insert = (q: Db) => q.query(
     "insert into drop_registrations (wallet, picks, ip_hash, owner_verified_at, owner_proof_at) values ($1, $2, $3, case when $4::boolean then now() end, $5::timestamptz) on conflict (wallet) do nothing returning wallet",
     [wallet, picks, hash, signed, issued]);
+  // The lock makes count-then-insert one step per connection: without it, parallel
+  // registrations all count the same rows and all pass the limit.
+  const [inserted] = !hash ? await insert(db) : await db.tx(async (tx) => {
+    await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`drop:${hash}`]);
+    // This wallet is left out so a double submit of the last allowed one is not refused.
+    const [r] = await tx.query<{ n: string }>(
+      "select count(*)::text as n from drop_registrations where ip_hash = $1 and wallet <> $2 and created_at > now() - interval '24 hours'", [hash, wallet]);
+    if (Number(r?.n ?? 0) >= MAX_NEW_PER_IP_PER_DAY) fail(429, "too_many_wallets", "Too many wallets registered from this connection today. Try again tomorrow.");
+    return insert(tx);
+  });
   // Another request may have registered the same wallet between the lookup and
   // the insert; keep the original place in line but apply this request's picks
   // (unless that wallet is owner-locked and this request is unsigned).
