@@ -501,10 +501,20 @@ async function reportOverage(ctx: Ctx, org: Org, event: any, qty: number) {
   }
 }
 
-/** Retries overage events that failed to reach the payment provider. Run on a schedule. */
+/** The provider rejects usage timestamped further back than this (Stripe meter events). */
+const METER_EVENT_MAX_AGE_DAYS = 35;
+
+/**
+ * Retries overage events that failed to reach the payment provider. Run on a schedule.
+ * Events that can never be accepted must not fill the batch: those past the provider's age limit are
+ * left out (and counted as `expired`, to be invoiced by hand), and the batch is dealt out per org
+ * in turns, so one org's failing events cannot hold back everyone else's.
+ */
 export async function flushUnreportedUsage(ctx: Ctx) {
+  const cutoff = new Date(Date.now() - METER_EVENT_MAX_AGE_DAYS * 86400_000);
   const rows = await ctx.db.query(`select u.*, o.provider_customer_id from usage_events u join orgs o on o.id=u.org_id
-    where u.billed_as='overage' and u.reported_at is null order by occurred_at limit 500`);
+    where u.billed_as='overage' and u.reported_at is null and u.occurred_at > $1
+    order by row_number() over (partition by u.org_id order by u.occurred_at, u.id), u.occurred_at limit 500`, [cutoff]);
   let sent = 0;
   for (const r of rows) {
     // A meter can be retired from the catalog after events were recorded; fall
@@ -517,7 +527,11 @@ export async function flushUnreportedUsage(ctx: Ctx) {
       sent++;
     } catch (err) { console.error("flush failed", r.id, err); }
   }
-  return { pending: rows.length, sent };
+  const [old] = await ctx.db.query(`select count(*)::int as n, coalesce(sum(cost_cents),0)::float8 as cents
+    from usage_events where billed_as='overage' and reported_at is null and occurred_at <= $1`, [cutoff]);
+  if (!old.n) return { pending: rows.length, sent };
+  console.error("usage too old to report; invoice it by hand", { events: old.n, cents: old.cents });
+  return { pending: rows.length, sent, expired: Number(old.n), expiredCents: Number(old.cents) };
 }
 
 export async function entitlements(db: Db, org: Org) {

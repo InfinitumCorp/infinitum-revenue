@@ -128,6 +128,10 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 Product backends (SCALVS.ai, Cumulus, etc.) report usage with `POST /v1/admin/orgs/:orgId/usage` using the admin key, and gate
 features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
 
+Overage that could not be sent to Stripe is retried by the usage flush. Stripe only accepts meter events from the
+past 35 days, so older ones are no longer retried: the flush reports them as `expired` / `expiredCents` (and logs
+an error). Invoice those by hand, then set their `usage_events.reported_at`.
+
 ## Known gaps
 
 - Refunds and lost disputes are reversed automatically (credits clawed back, contributor share reversed, licence/order/mission closed on a full refund). Money already paid out to a contributor is not pulled back from their bank; it becomes a negative balance recovered from future earnings.

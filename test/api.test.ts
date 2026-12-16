@@ -204,6 +204,39 @@ describe("usage flush", () => {
     expect(out).toEqual({ pending: 2, sent: 2 });
     expect((await db.query<{ reported_at: Date | null }>("select reported_at from usage_events where id='use_gone'"))[0].reported_at).not.toBeNull();
   });
+
+  const overageOrg = async (name: string) => {
+    const { orgId } = await signup(name, "individual");
+    await db.query("update orgs set provider_customer_id=$2 where id=$1", [orgId, `cus_${name}`]);
+    return orgId;
+  };
+  /** `n` unreported overage events of 2 cents each, the newest `daysAgo` days old. */
+  const unreported = (orgId: string, prefix: string, n: number, daysAgo: number) => db.query(
+    `insert into usage_events (id, org_id, meter, quantity, billed_as, cost_cents, idempotency_key, occurred_at)
+     select $2::text || i, $1, 'scalvs_agent_task', 1, 'overage', 2, $2::text || i,
+       now() - make_interval(days => $4::int, secs => i)
+     from generate_series(1, $3::int) i`, [orgId, prefix, n, daysAgo]);
+
+  it("is not blocked by events too old for the provider to accept, and says how many there are", async () => {
+    const orgId = await overageOrg("Stale");
+    await unreported(orgId, "use_old", 501, 40);
+    await unreported(orgId, "use_new", 1, 34);
+    const out = await flushUnreportedUsage(ctx);
+    expect(out).toEqual({ pending: 1, sent: 1, expired: 501, expiredCents: 1002 });
+    expect(pay.calls.filter((c) => c.op === "reportUsage").map((c) => c.args.identifier)).toEqual(["use_new1"]);
+  });
+
+  it("does not let one account's failing events hold back everyone else's", async () => {
+    const broken = await overageOrg("Broken"), healthy = await overageOrg("Healthy");
+    await unreported(broken, "use_bad", 501, 10);
+    await unreported(healthy, "use_ok", 3, 1);
+    const report = pay.reportUsage.bind(pay);
+    pay.reportUsage = async (a: any) => {
+      if (a.customerId === "cus_Broken") throw new Error("No such customer");
+      return report(a);
+    };
+    expect(await flushUnreportedUsage(ctx)).toEqual({ pending: 500, sent: 3 });
+  });
 });
 
 describe("subscriptions", () => {
