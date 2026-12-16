@@ -588,3 +588,23 @@ describe("app return URLs and CORS", () => {
     expect(pre.headers.get("access-control-allow-origin")).toBe("https://mttrn.app");
   });
 });
+
+describe("checkout while a subscription is unpaid", () => {
+  // Stripe keeps collecting on these, so a second subscription would bill the customer twice.
+  it.each(["past_due", "unpaid", "paused"])("refuses a second subscription while one is %s", async (status) => {
+    const { apiKey, orgId } = await signup("Ada", "individual");
+    const send = (s: string) => webhook({ kind: "subscription.updated", orgId, planId: "cumulus_drive_200", status: s, quantity: 1,
+      providerSubscriptionId: "sub_owing", periodStart: new Date(), periodEnd: new Date(Date.now() + 864e5), cancelAtPeriodEnd: false } as any);
+    const checkout = () => call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "cumulus_drive_200" });
+    await send(status);
+
+    const refused = await checkout();
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe("payment_overdue");
+    expect(pay.calls.some((c) => c.op === "subscriptionCheckout")).toBe(false);
+
+    // Once Stripe has ended it, the customer can buy again.
+    await send("canceled");
+    expect((await checkout()).status).toBe(200);
+  });
+});

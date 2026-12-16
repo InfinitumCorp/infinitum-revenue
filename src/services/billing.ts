@@ -253,6 +253,8 @@ export { customerId as ensureCustomerId };
 // ------------------------------------------------------------- subscriptions
 
 const LIVE = ["active", "trialing"];
+/** No entitlements, but not ended: Stripe still holds the subscription and may yet collect on it. */
+const OWING = ["past_due", "unpaid", "paused"];
 
 export async function activeSubscription(db: Db, orgId: string, product: string) {
   const [s] = await db.query(
@@ -345,6 +347,10 @@ export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: stri
   if (!plan.perSeat && quantity !== 1) fail(400, "bad_quantity", "This plan is not sold per seat");
   if (await activeSubscription(ctx.db, org.id, plan.product))
     fail(409, "already_subscribed", "Already subscribed to this product. Use the billing portal to change plans.");
+  const [owing] = await ctx.db.query("select 1 as ok from subscriptions where org_id=$1 and product=$2 and status = any($3) limit 1",
+    [org.id, plan.product, OWING]);
+  if (owing) fail(409, "payment_overdue",
+    "Your subscription to this product has an unpaid or missing payment. Update the payment method or cancel it in the billing portal.");
   const cid = await customerId(ctx, org);
   const session = await ctx.pay.subscriptionCheckout({
     customerId: cid, orgId: org.id, planId: plan.id, quantity, trialDays: plan.trialDays, ...urls,
