@@ -18,6 +18,28 @@ function setup(sessions: ReturnType<typeof open>[], refused: Record<string, stri
   return { listed, expired, run };
 }
 
+describe("finding a live Stripe subscription", () => {
+  const held = (status: string, planId?: string) => ({ status, metadata: planId ? { plan_id: planId } : {} });
+  const find = (...subs: ReturnType<typeof held>[]) => {
+    const listed: unknown[] = [];
+    const stripe = { subscriptions: {
+      list: (params: unknown) => { listed.push(params); return (async function* () { yield* subs; })(); },
+    } } as unknown as Stripe;
+    const found = new StripePayments(stripe, "whsec_test_offline").hasLiveSubscription("cus_1", "cumulus");
+    return found.then((live) => ({ live, listed }));
+  };
+
+  it.each(["trialing", "active", "past_due", "unpaid", "paused"])("counts one that is %s", async (status) => {
+    expect(await find(held(status, "cumulus_drive_200"))).toEqual({ live: true, listed: [{ customer: "cus_1", limit: 100 }] });
+  });
+
+  it("ignores ones that never started or have ended, other products and hand-made ones", async () => {
+    const { live } = await find(held("incomplete", "cumulus_drive_200"), held("incomplete_expired", "cumulus_drive_200"),
+      held("canceled", "cumulus_drive_200"), held("active", "scalvs_pro"), held("active"));
+    expect(live).toBe(false);
+  });
+});
+
 describe("expiring Stripe subscription checkouts", () => {
   it("expires only this product's open subscription sessions", async () => {
     const t = setup([

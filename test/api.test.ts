@@ -626,6 +626,22 @@ describe("abandoned subscription checkouts", () => {
     ]);
   });
 
+  it("opens no new checkout while a paid one is still waiting for its webhook", async () => {
+    const { apiKey, orgId } = await signup("Ada", "individual");
+    await checkout(apiKey, "cumulus_drive_200");
+    // Paid: Stripe holds the subscription and the session is no longer open, but no event has arrived.
+    const [session] = pay.sessions.values();
+    session.status = "complete";
+    pay.subscriptions.push({ customerId: `cus_${orgId}`, planId: "cumulus_drive_200", status: "active" });
+
+    const refused = await checkout(apiKey, "cumulus_drive_200");
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe("payment_processing");
+    expect(states()).toEqual(["cumulus_drive_200:complete"]);
+    // Other products can still be bought.
+    expect((await checkout(apiKey, "scalvs_pro")).status).toBe(200);
+  });
+
   it("opens no new checkout when an earlier one was paid while being closed", async () => {
     const { apiKey } = await signup("Ada", "individual");
     pay.expireSubscriptionCheckouts = async () => ({ paid: true });

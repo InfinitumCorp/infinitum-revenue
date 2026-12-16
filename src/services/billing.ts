@@ -357,7 +357,10 @@ export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: stri
     // finding nothing to close. Only `db` may be used here: a Worker has a single connection.
     await db.query("select pg_advisory_xact_lock(hashtext($1))", [`checkout:${org.id}:${plan.product}`]);
     const { paid } = await ctx.pay.expireSubscriptionCheckouts(cid, plan.product);
-    if (paid) fail(409, "payment_processing", "A payment for this product has just been made and is still being confirmed.");
+    // A session paid earlier is no longer open and its webhook may not have arrived, so ask Stripe.
+    // This must follow the expiry: anything that could not be paid by then is now closed.
+    if (paid || await ctx.pay.hasLiveSubscription(cid, plan.product)) fail(409, "payment_processing",
+      "There is already a payment for this product that is still being confirmed. Try again shortly or check the billing portal.");
     const session = await ctx.pay.subscriptionCheckout({
       customerId: cid, orgId: org.id, planId: plan.id, quantity, trialDays: plan.trialDays, ...urls,
     });
