@@ -352,11 +352,18 @@ export async function startSubscriptionCheckout(ctx: Ctx, org: Org, planId: stri
   if (owing) fail(409, "payment_overdue",
     "Your subscription to this product has an unpaid or missing payment. Update the payment method or cancel it in the billing portal.");
   const cid = await customerId(ctx, org);
-  const session = await ctx.pay.subscriptionCheckout({
-    customerId: cid, orgId: org.id, planId: plan.id, quantity, trialDays: plan.trialDays, ...urls,
+  return ctx.db.tx(async (db) => {
+    // Two Checkouts left open could both be paid. The lock stops parallel requests from each
+    // finding nothing to close. Only `db` may be used here: a Worker has a single connection.
+    await db.query("select pg_advisory_xact_lock(hashtext($1))", [`checkout:${org.id}:${plan.product}`]);
+    const { paid } = await ctx.pay.expireSubscriptionCheckouts(cid, plan.product);
+    if (paid) fail(409, "payment_processing", "A payment for this product has just been made and is still being confirmed.");
+    const session = await ctx.pay.subscriptionCheckout({
+      customerId: cid, orgId: org.id, planId: plan.id, quantity, trialDays: plan.trialDays, ...urls,
+    });
+    await audit(db, org.id, org.id, "subscription.checkout_started", { planId, quantity });
+    return session;
   });
-  await audit(ctx.db, org.id, org.id, "subscription.checkout_started", { planId, quantity });
-  return session;
 }
 
 /**

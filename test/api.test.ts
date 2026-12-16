@@ -608,3 +608,30 @@ describe("checkout while a subscription is unpaid", () => {
     expect((await checkout()).status).toBe(200);
   });
 });
+
+describe("abandoned subscription checkouts", () => {
+  const checkout = (apiKey: string, planId: string) => call("POST", "/v1/subscriptions/checkout", apiKey, { planId });
+  const states = () => [...pay.sessions.values()].map((s) => `${s.planId}:${s.status}`);
+
+  it("closes the earlier unpaid checkout for the same product, so only one can be paid", async () => {
+    const { apiKey } = await signup("Ada", "individual");
+    const other = await signup("Bea", "individual");
+    await checkout(other.apiKey, "cumulus_drive_200");
+    await checkout(apiKey, "cumulus_drive_200");
+    await checkout(apiKey, "scalvs_pro");
+    expect((await checkout(apiKey, "cumulus_drive_200")).status).toBe(200);
+    // Another customer's session and another product's stay payable.
+    expect(states()).toEqual([
+      "cumulus_drive_200:open", "cumulus_drive_200:expired", "scalvs_pro:open", "cumulus_drive_200:open",
+    ]);
+  });
+
+  it("opens no new checkout when an earlier one was paid while being closed", async () => {
+    const { apiKey } = await signup("Ada", "individual");
+    pay.expireSubscriptionCheckouts = async () => ({ paid: true });
+    const refused = await checkout(apiKey, "cumulus_drive_200");
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe("payment_processing");
+    expect(pay.calls.some((c) => c.op === "subscriptionCheckout")).toBe(false);
+  });
+});
