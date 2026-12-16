@@ -67,9 +67,14 @@ export async function listAsset(db: Db, org: Org, a: {
 const LIVE_ASSET = `a.status='listed' and (a.expires_at is null or a.expires_at > now())
   and exists (select 1 from consents c where c.id=a.consent_id and c.withdrawn_at is null)`;
 
+// A browse page holds 200 rows. Slots are dealt out in turns (every account's newest, then every
+// account's second newest, and so on), so one account can't push the others off the page. The rows
+// picked are then shown newest first.
 export const browseAssets = (db: Db, product: string) =>
-  db.query(`select a.id, a.product, a.title, a.description, a.permitted_uses, a.price_cents, a.content_hash, a.expires_at
-    from data_assets a where a.product=$1 and ${LIVE_ASSET} order by a.created_at desc limit 200`, [product]);
+  db.query(`select id, product, title, description, permitted_uses, price_cents, content_hash, expires_at from (
+      select a.*, row_number() over (partition by a.contributor_org_id order by a.created_at desc, a.id) as turn
+      from data_assets a where a.product=$1 and ${LIVE_ASSET} order by turn, a.created_at desc, a.id limit 200
+    ) page order by created_at desc, id`, [product]);
 
 export function splitRevenue(product: string, grossCents: number) {
   const terms = getMarketplace(product)!;
@@ -172,9 +177,12 @@ export async function fundMission(db: Db, pay: Pick<PaymentProvider, "refund">, 
   return { status: "refused" as const, refundId };
 }
 
+/** Open missions, with page slots shared between buyers as in browseAssets. */
 export const openMissions = (db: Db, product: string) =>
-  db.query(`select id, product, title, brief, permitted_use, reward_cents, slots, slots_filled from missions
-    where product=$1 and status='open' order by created_at desc`, [product]);
+  db.query(`select id, product, title, brief, permitted_use, reward_cents, slots, slots_filled from (
+      select m.*, row_number() over (partition by m.buyer_org_id order by m.created_at desc, m.id) as turn
+      from missions m where m.product=$1 and m.status='open' order by turn, m.created_at desc, m.id limit 200
+    ) page order by created_at desc, id`, [product]);
 
 export async function submitToMission(db: Db, contributor: Org, missionId: string, assetId: string) {
   const [m] = await db.query("select * from missions where id=$1 and status='open'", [missionId]);

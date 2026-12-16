@@ -32,6 +32,8 @@ export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kin
   return ctx.db.tx(async (db) => {
     const ipHash = a.ip ? signupIpHash(ctx, a.ip) : null;
     if (ipHash) {
+      // Without this, parallel signups all count the same rows and all pass the limit.
+      await db.query("select pg_advisory_xact_lock(hashtext($1))", [`signup:${ipHash}`]);
       const [r] = await db.query<{ n: string }>(
         "select count(*)::text as n from signup_ips where ip_hash = $1 and created_at > now() - interval '24 hours'", [ipHash]);
       if (Number(r?.n ?? 0) >= MAX_SIGNUPS_PER_IP_PER_DAY)
