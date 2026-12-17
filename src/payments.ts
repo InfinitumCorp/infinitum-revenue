@@ -28,6 +28,13 @@ export interface PaymentProvider {
     successUrl: string; cancelUrl: string }): Promise<{ id: string; url: string }>;
   paymentCheckout(a: { customerId: string; orgId: string; purpose: string; ref: string; items: LineItem[];
     successUrl: string; cancelUrl: string }): Promise<{ id: string; url: string }>;
+  /**
+   * Closes the customer's unpaid subscription Checkouts for one product, so only the newest can be
+   * paid. `paid` is true when one of them completed before it could be closed.
+   */
+  expireSubscriptionCheckouts(customerId: string, product: string): Promise<{ paid: boolean }>;
+  /** Whether the provider holds a subscription to this product, including one no webhook has reported yet. */
+  hasLiveSubscription(customerId: string, product: string): Promise<boolean>;
   sendInvoice(a: { customerId: string; description: string; amountCents: number; dueDays: number;
     metadata: Record<string, string> }): Promise<{ id: string; url: string }>;
   reportUsage(a: { customerId: string; meter: string; quantity: number; identifier: string; timestamp: Date }): Promise<void>;
@@ -51,6 +58,9 @@ export const transferOutcomeUnknown = (err: unknown) =>
 
 export const lookupKey = (id: string) => `inf_${id}`;
 export const meterLookupKey = (meterId: string) => `inf_meter_${meterId}`;
+
+/** Statuses under which Stripe is billing, or still trying to. */
+const LIVE_STATUSES = ["trialing", "active", "past_due", "unpaid", "paused"];
 
 export class StripePayments implements PaymentProvider {
   private priceCache = new Map<string, string>();
@@ -125,6 +135,29 @@ export class StripePayments implements PaymentProvider {
       payment_intent_data: { metadata: { org_id: a.orgId, purpose: a.purpose, ref: a.ref } },
     });
     return { id: s.id, url: s.url! };
+  }
+
+  async expireSubscriptionCheckouts(customerId: string, product: string) {
+    let paid = false;
+    for await (const s of this.stripe.checkout.sessions.list({ customer: customerId, status: "open", limit: 100 })) {
+      if (s.mode !== "subscription" || getPlan(s.metadata?.plan_id ?? "")?.product !== product) continue;
+      try {
+        await this.stripe.checkout.sessions.expire(s.id);
+      } catch (err) {
+        // Only an open session can be expired: it may have been paid or have lapsed since the list.
+        const { status } = await this.stripe.checkout.sessions.retrieve(s.id);
+        if (status === "complete") paid = true;
+        else if (status !== "expired") throw err;
+      }
+    }
+    return { paid };
+  }
+
+  async hasLiveSubscription(customerId: string, product: string) {
+    for await (const s of this.stripe.subscriptions.list({ customer: customerId, limit: 100 })) {
+      if (LIVE_STATUSES.includes(s.status) && getPlan(s.metadata?.plan_id ?? "")?.product === product) return true;
+    }
+    return false;
   }
 
   /**
@@ -309,7 +342,24 @@ export class FakePayments implements PaymentProvider {
   private rec<T>(op: string, args: any, out: T): T { this.calls.push({ op, args }); return out; }
 
   async ensureCustomer(org: any) { return org.providerCustomerId ?? this.rec("ensureCustomer", org, `cus_${org.id}`); }
-  async subscriptionCheckout(a: any) { const id = this.id("cs"); return this.rec("subscriptionCheckout", a, { id, url: `https://pay.test/${id}` }); }
+  /** Subscription Checkout sessions by id, as Stripe would hold them. */
+  sessions = new Map<string, { customerId: string; planId: string; status: "open" | "complete" | "expired" }>();
+  async subscriptionCheckout(a: any) {
+    const id = this.id("cs");
+    this.sessions.set(id, { customerId: a.customerId, planId: a.planId, status: "open" });
+    return this.rec("subscriptionCheckout", a, { id, url: `https://pay.test/${id}` });
+  }
+  async expireSubscriptionCheckouts(customerId: string, product: string) {
+    for (const s of this.sessions.values())
+      if (s.customerId === customerId && s.status === "open" && getPlan(s.planId)?.product === product) s.status = "expired";
+    return { paid: false };
+  }
+  /** Subscriptions as Stripe would hold them. Tests add the ones their webhooks have not reported. */
+  subscriptions: { customerId: string; planId: string; status: string }[] = [];
+  async hasLiveSubscription(customerId: string, product: string) {
+    return this.subscriptions.some((s) =>
+      s.customerId === customerId && LIVE_STATUSES.includes(s.status) && getPlan(s.planId)?.product === product);
+  }
   async paymentCheckout(a: any) { const id = this.id("cs"); return this.rec("paymentCheckout", a, { id, url: `https://pay.test/${id}` }); }
   async sendInvoice(a: any) { const id = this.id("in"); return this.rec("sendInvoice", a, { id, url: `https://pay.test/${id}` }); }
   async reportUsage(a: any) { this.rec("reportUsage", a, undefined); }

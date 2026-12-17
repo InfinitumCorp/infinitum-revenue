@@ -22,6 +22,7 @@ const versions = existsSync("/usr/lib/postgresql") ? readdirSync("/usr/lib/postg
 const BIN = versions.map((v) => `/usr/lib/postgresql/${v}/bin`).find((d) => existsSync(join(d, "initdb")));
 
 describe.skipIf(!BIN || process.getuid?.() === 0)("on a real Postgres server", () => {
+  const pay = new FakePayments();
   let dir: string, db: Db, app: ReturnType<typeof createApp>;
   const env = { PGHOST: process.env.PGHOST, PGUSER: process.env.PGUSER };
   const run = (cmd: string, args: string[]) => execFileSync(join(BIN!, cmd), args, { stdio: "ignore" });
@@ -35,7 +36,7 @@ describe.skipIf(!BIN || process.getuid?.() === 0)("on a real Postgres server", (
     db = await postgresDb("postgres:///postgres");
     await db.exec(`create schema ${DB_SCHEMA}`);
     await migrate(db);
-    app = createApp({ db, pay: new FakePayments(),
+    app = createApp({ db, pay,
       config: { publicUrl: "https://infinitum.test", returnHosts: [], adminApiKey: "a".repeat(40), tokenPayoutsEnabled: false } });
   });
 
@@ -84,6 +85,21 @@ describe.skipIf(!BIN || process.getuid?.() === 0)("on a real Postgres server", (
     expect(results.filter((r) => r.status < 300)).toHaveLength(9); // signup made the first of 10
     const listed = (await call("GET", "/v1/api-keys", apiKey)).body as { revokedAt: unknown }[];
     expect(listed.filter((k) => !k.revokedAt)).toHaveLength(10);
+  });
+
+  it("leaves one subscription checkout payable when requests arrive at once", async () => {
+    const { apiKey } = await signup("dora");
+    // Stripe takes a network round trip here; an instant fake would never let the requests overlap.
+    const expire = pay.expireSubscriptionCheckouts.bind(pay);
+    pay.expireSubscriptionCheckouts = async (customerId, product) => {
+      const result = await expire(customerId, product);
+      await new Promise((r) => setTimeout(r, 50));
+      return result;
+    };
+    const results = await Promise.all(Array.from({ length: 8 }, () =>
+      call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "cumulus_drive_200" })));
+    expect(results.map((r) => r.status)).toEqual(Array(8).fill(200));
+    expect([...pay.sessions.values()].filter((s) => s.status === "open")).toHaveLength(1);
   });
 
   const times = <T>(n: number, fn: (i: number) => Promise<T>) => Promise.all(Array.from({ length: n }, (_, i) => fn(i)));

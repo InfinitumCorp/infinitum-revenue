@@ -204,6 +204,39 @@ describe("usage flush", () => {
     expect(out).toEqual({ pending: 2, sent: 2 });
     expect((await db.query<{ reported_at: Date | null }>("select reported_at from usage_events where id='use_gone'"))[0].reported_at).not.toBeNull();
   });
+
+  const overageOrg = async (name: string) => {
+    const { orgId } = await signup(name, "individual");
+    await db.query("update orgs set provider_customer_id=$2 where id=$1", [orgId, `cus_${name}`]);
+    return orgId;
+  };
+  /** `n` unreported overage events of 2 cents each, the newest `daysAgo` days old. */
+  const unreported = (orgId: string, prefix: string, n: number, daysAgo: number) => db.query(
+    `insert into usage_events (id, org_id, meter, quantity, billed_as, cost_cents, idempotency_key, occurred_at)
+     select $2::text || i, $1, 'scalvs_agent_task', 1, 'overage', 2, $2::text || i,
+       now() - make_interval(days => $4::int, secs => i)
+     from generate_series(1, $3::int) i`, [orgId, prefix, n, daysAgo]);
+
+  it("is not blocked by events too old for the provider to accept, and says how many there are", async () => {
+    const orgId = await overageOrg("Stale");
+    await unreported(orgId, "use_old", 501, 40);
+    await unreported(orgId, "use_new", 1, 34);
+    const out = await flushUnreportedUsage(ctx);
+    expect(out).toEqual({ pending: 1, sent: 1, expired: 501, expiredCents: 1002 });
+    expect(pay.calls.filter((c) => c.op === "reportUsage").map((c) => c.args.identifier)).toEqual(["use_new1"]);
+  });
+
+  it("does not let one account's failing events hold back everyone else's", async () => {
+    const broken = await overageOrg("Broken"), healthy = await overageOrg("Healthy");
+    await unreported(broken, "use_bad", 501, 10);
+    await unreported(healthy, "use_ok", 3, 1);
+    const report = pay.reportUsage.bind(pay);
+    pay.reportUsage = async (a: any) => {
+      if (a.customerId === "cus_Broken") throw new Error("No such customer");
+      return report(a);
+    };
+    expect(await flushUnreportedUsage(ctx)).toEqual({ pending: 500, sent: 3 });
+  });
 });
 
 describe("subscriptions", () => {
@@ -586,5 +619,68 @@ describe("app return URLs and CORS", () => {
     const pre = await mttrn.request("/v1/subscriptions/checkout", { method: "OPTIONS",
       headers: { origin: "https://mttrn.app", "access-control-request-method": "POST" } });
     expect(pre.headers.get("access-control-allow-origin")).toBe("https://mttrn.app");
+  });
+});
+
+describe("checkout while a subscription is unpaid", () => {
+  // Stripe keeps collecting on these, so a second subscription would bill the customer twice.
+  it.each(["past_due", "unpaid", "paused"])("refuses a second subscription while one is %s", async (status) => {
+    const { apiKey, orgId } = await signup("Ada", "individual");
+    const send = (s: string) => webhook({ kind: "subscription.updated", orgId, planId: "cumulus_drive_200", status: s, quantity: 1,
+      providerSubscriptionId: "sub_owing", periodStart: new Date(), periodEnd: new Date(Date.now() + 864e5), cancelAtPeriodEnd: false } as any);
+    const checkout = () => call("POST", "/v1/subscriptions/checkout", apiKey, { planId: "cumulus_drive_200" });
+    await send(status);
+
+    const refused = await checkout();
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe("payment_overdue");
+    expect(pay.calls.some((c) => c.op === "subscriptionCheckout")).toBe(false);
+
+    // Once Stripe has ended it, the customer can buy again.
+    await send("canceled");
+    expect((await checkout()).status).toBe(200);
+  });
+});
+
+describe("abandoned subscription checkouts", () => {
+  const checkout = (apiKey: string, planId: string) => call("POST", "/v1/subscriptions/checkout", apiKey, { planId });
+  const states = () => [...pay.sessions.values()].map((s) => `${s.planId}:${s.status}`);
+
+  it("closes the earlier unpaid checkout for the same product, so only one can be paid", async () => {
+    const { apiKey } = await signup("Ada", "individual");
+    const other = await signup("Bea", "individual");
+    await checkout(other.apiKey, "cumulus_drive_200");
+    await checkout(apiKey, "cumulus_drive_200");
+    await checkout(apiKey, "scalvs_pro");
+    expect((await checkout(apiKey, "cumulus_drive_200")).status).toBe(200);
+    // Another customer's session and another product's stay payable.
+    expect(states()).toEqual([
+      "cumulus_drive_200:open", "cumulus_drive_200:expired", "scalvs_pro:open", "cumulus_drive_200:open",
+    ]);
+  });
+
+  it("opens no new checkout while a paid one is still waiting for its webhook", async () => {
+    const { apiKey, orgId } = await signup("Ada", "individual");
+    await checkout(apiKey, "cumulus_drive_200");
+    // Paid: Stripe holds the subscription and the session is no longer open, but no event has arrived.
+    const [session] = pay.sessions.values();
+    session.status = "complete";
+    pay.subscriptions.push({ customerId: `cus_${orgId}`, planId: "cumulus_drive_200", status: "active" });
+
+    const refused = await checkout(apiKey, "cumulus_drive_200");
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe("payment_processing");
+    expect(states()).toEqual(["cumulus_drive_200:complete"]);
+    // Other products can still be bought.
+    expect((await checkout(apiKey, "scalvs_pro")).status).toBe(200);
+  });
+
+  it("opens no new checkout when an earlier one was paid while being closed", async () => {
+    const { apiKey } = await signup("Ada", "individual");
+    pay.expireSubscriptionCheckouts = async () => ({ paid: true });
+    const refused = await checkout(apiKey, "cumulus_drive_200");
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe("payment_processing");
+    expect(pay.calls.some((c) => c.op === "subscriptionCheckout")).toBe(false);
   });
 });

@@ -105,7 +105,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `GET /v1/api-keys`, `POST /v1/api-keys`, `DELETE /v1/api-keys/:id` | List, create and revoke the org's API keys (10 active at most). A new key is shown once. To rotate: create, switch over, revoke the old one. The last active key can't be revoked (409 `last_api_key`) unless the org is linked to a Cumulus ID. A Cumulus ID token can list and revoke but not create (403 `api_key_required`) |
 | `POST /v1/me/org` | Rename the org or switch it between `individual` and `business` (needed for business-only plans) |
 | `GET /v1/me/entitlements` | Plan, features, allowance used per product, credit balance |
-| `POST /v1/subscriptions/checkout` | Checkout URL for a plan (`planId`, `quantity` for seats) |
+| `POST /v1/subscriptions/checkout` | Checkout URL for a plan (`planId`, `quantity` for seats). 409 `already_subscribed` if the product already has a subscription; 409 `payment_overdue` while one is `past_due`, `unpaid` or `paused` (send the user to the billing portal). Starting a checkout closes the earlier unpaid ones for that product; 409 `payment_processing` if Stripe already holds a subscription for it that is not confirmed here yet (retry shortly) |
 | `POST /v1/billing/portal` | Stripe customer portal (upgrade, cancel, payment method) |
 | `POST /v1/usage` | Record usage (`meter`, `quantity`, `idempotencyKey`) → included / overage / credits, or 402. Retrying a key replays the first result (`replay: true`); the same key with a different meter or quantity gets 409 `idempotency_key_reused` |
 | `POST /v1/credits/checkout` | Buy a prepaid credit pack |
@@ -127,6 +127,10 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 
 Product backends (SCALVS.ai, Cumulus, etc.) report usage with `POST /v1/admin/orgs/:orgId/usage` using the admin key, and gate
 features with `GET /v1/me/entitlements` (or a 402 from `/usage`).
+
+Overage that could not be sent to Stripe is retried by the usage flush. Stripe only accepts meter events from the
+past 35 days, so older ones are no longer retried: the flush reports them as `expired` / `expiredCents` (and logs
+an error). Invoice those by hand, then set their `usage_events.reported_at`.
 
 ## Known gaps
 
