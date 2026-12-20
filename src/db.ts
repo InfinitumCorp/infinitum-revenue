@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { CID_SCHEMA_SQL, DROP_SCHEMA_SQL, ORDER_BALANCE_SCHEMA_SQL, SCHEMA_SQL, SIGNUP_SCHEMA_SQL, DROP_OWNER_SCHEMA_SQL, DROP_PROOF_REPLAY_SCHEMA_SQL, PAYOUT_DESTINATION_SCHEMA_SQL, JSONB_REPAIR_SCHEMA_SQL } from "./schema.js";
+import { CID_SCHEMA_SQL, DROP_SCHEMA_SQL, ORDER_BALANCE_SCHEMA_SQL, SCHEMA_SQL, SIGNUP_SCHEMA_SQL, DROP_OWNER_SCHEMA_SQL, DROP_PROOF_REPLAY_SCHEMA_SQL, PAYOUT_DESTINATION_SCHEMA_SQL, JSONB_REPAIR_SCHEMA_SQL, ONTOLOGY_SCHEMA_SQL } from "./schema.js";
 
 /** Minimal database surface shared by Postgres (production) and PGlite (tests / local dev). */
 export interface Db {
@@ -28,6 +28,7 @@ export async function migrate(db: Db) {
   await db.exec(DROP_PROOF_REPLAY_SCHEMA_SQL);
   await db.exec(PAYOUT_DESTINATION_SCHEMA_SQL);
   await db.exec(JSONB_REPAIR_SCHEMA_SQL);
+  await db.exec(ONTOLOGY_SCHEMA_SQL);
 }
 
 /**

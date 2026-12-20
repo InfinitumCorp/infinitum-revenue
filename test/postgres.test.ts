@@ -11,6 +11,8 @@ import { createApp } from "../src/app.js";
 import { DB_SCHEMA, migrate, postgresDb, type Db } from "../src/db.js";
 import { FakePayments } from "../src/payments.js";
 import { JSONB_REPAIR_SCHEMA_SQL } from "../src/schema.js";
+import { OntologyRegistry } from "../src/ontology/registry.js";
+import { loadRegistry, OntologyStore } from "../src/ontology/store.js";
 import { MAX_SIGNUPS_PER_IP_PER_DAY } from "../src/services/billing.js";
 import { MAX_NEW_PER_IP_PER_DAY } from "../src/services/drop.js";
 
@@ -157,5 +159,27 @@ describe.skipIf(!BIN || process.getuid?.() === 0)("on a real Postgres server", (
     expect(ok(results)).toBe(1);
     const earned = await db.query("select delta_cents from earnings_ledger where source='mission' and delta_cents=1500");
     expect(earned).toHaveLength(1);
+  });
+
+  it("ontology store: concurrent links keep one-to-one cardinality, and search/traversal work on the real driver", async () => {
+    const reg = new OntologyRegistry();
+    reg.registerObjectType({ apiName: "Person", primaryKey: "id", properties: { id: { type: "string" }, age: { type: "integer" } } });
+    reg.registerObjectType({ apiName: "Team", primaryKey: "id", properties: { id: { type: "string" } } });
+    reg.registerLinkType({ apiName: "leads", sourceType: "Person", targetType: "Team", cardinality: "one-to-one", direction: "bidirectional" });
+    const s = new OntologyStore(db, reg);
+    await s.createObject("Person", { id: "ann", age: 41 });
+    await s.createObject("Person", { id: "bob", age: 29 });
+    const teams = Array.from({ length: 30 }, (_, i) => `t${i}`);
+    for (const id of teams) await s.createObject("Team", { id });
+    const results = await Promise.allSettled(teams.map((t) => s.link("leads", "ann", t)));
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await s.listLinks("leads")).toHaveLength(1);
+    const found = await s.search("Person", { filter: { property: "age", op: "in", value: [41, 7] } });
+    expect(found.objects.map((o) => o.pk)).toEqual(["ann"]);
+    const n = await s.neighbours({ type: "Person", pk: "ann" });
+    expect(n).toHaveLength(1);
+    expect(n[0].object.type).toBe("Team");
+    await s.saveRegistry("pg-test");
+    expect((await loadRegistry(db, "pg-test"))!.toJSON()).toEqual(reg.toJSON());
   });
 });
