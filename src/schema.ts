@@ -393,3 +393,36 @@ create table if not exists ontology_lineage (
   updated_at timestamptz not null default now()
 );
 `;
+
+/**
+ * Ontology action audit (20 Dec 2026): every action outcome (dry_run, applied,
+ * denied, rejected) as one hash-chained entry. hash = sha256 of the canonical
+ * entry, which includes the previous entry's hash. The trigger makes the table
+ * append-only: updates, deletes and truncation are refused.
+ */
+export const ONTOLOGY_AUDIT_SCHEMA_SQL = String.raw`
+create table if not exists ontology_audit (
+  seq bigint primary key,
+  at text not null,
+  actor text not null,
+  action text not null,
+  outcome text not null check (outcome in ('dry_run', 'applied', 'denied', 'rejected')),
+  entry jsonb not null,
+  prev_hash text not null,
+  hash text not null unique
+);
+create index if not exists ontology_audit_action_idx on ontology_audit(action, seq);
+create index if not exists ontology_audit_actor_idx on ontology_audit(actor, seq);
+
+create or replace function ontology_audit_append_only() returns trigger language plpgsql as $fn$
+begin
+  raise exception 'ontology_audit is append-only';
+end
+$fn$;
+drop trigger if exists ontology_audit_no_change on ontology_audit;
+create trigger ontology_audit_no_change before update or delete on ontology_audit
+  for each row execute function ontology_audit_append_only();
+drop trigger if exists ontology_audit_no_truncate on ontology_audit;
+create trigger ontology_audit_no_truncate before truncate on ontology_audit
+  for each statement execute function ontology_audit_append_only();
+`;

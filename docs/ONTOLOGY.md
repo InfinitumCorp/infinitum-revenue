@@ -14,8 +14,8 @@ Status (built incrementally, see `../PROGRESS-12h.md`):
 | Object/link store with persistence, search, traversal | done (`src/ontology/store.ts`) |
 | Metric evaluation (group-by, scoped) | done (`src/ontology/metrics.ts`) |
 | Lineage, provenance and impact analysis | done (`src/ontology/lineage.ts`, `src/ontology/revenue-lineage.ts`) |
-| Action types, policies, dry-run, hash-chained audit | not yet |
-| HTTP / agent tool surface | not yet |
+| Action types, policies, dry-run, hash-chained audit | done (`src/ontology/actions.ts`, `src/ontology/policy.ts`, `src/ontology/revenue-actions.ts`) |
+| HTTP / agent tool surface | tool descriptors done (`ActionEngine.toolDescriptors()`); HTTP routes not yet |
 
 ## Object types
 
@@ -234,6 +234,105 @@ edges and re-validates every declared edge. A snapshot is rejected if it has a
 cycle, a column moved to another source, an ontology node smuggled in as
 declared, or an edge to a field the registry no longer has.
 
+## Actions, policies and audit (`ActionEngine`, `PolicyEngine`)
+
+Actions are the only governed way to change ontology objects. An action type
+is bound to one object type and declares:
+
+- `parameters`: typed (`string`, `integer`, `number`, `boolean`, `enum`) with
+  `required`, `min`/`max`, `maxLength`, `values`. A parameter can also name an
+  `objectType`, and then its value must be the primary key of an existing object.
+  Unknown parameters are rejected.
+- `preconditions`: registry-checked filters on the target, such as
+  `status in [trialing, active, past_due]`.
+- `touches`: the target properties it may write. The primary key is never allowed.
+- `creates`: the object types it may create.
+- `reads`: other fields it depends on, used for lineage.
+- `plan(ctx)`: returns `{ summary, edits, effects }`. It may throw
+  `ActionError("precondition")` for checks that need other objects.
+
+`dryRun(principal, action, targetPk, params)` and `apply(...)` run the same
+pipeline: validate params -> load target -> policy -> referenced objects ->
+preconditions -> plan -> check the plan only writes what the action declared and
+every write is valid -> (apply only) write the plan in one transaction. Each
+update carries the version that was planned against, so if someone else changed
+the object in between, apply returns `conflict`, writes nothing and asks for a
+new dry-run.
+
+Errors are `ActionError` with code `invalid`, `not_found`, `forbidden`,
+`precondition` or `conflict`. A plan that writes undeclared properties is a
+programming error and throws `OntologyValidationError`.
+
+### Policies
+
+`PolicyEngine` takes a list of rules, `{ id, effect, roles, operations
+(read | dry_run | apply), objectTypes?, actions?, row?, columns?, maxParam? }`, and
+validates them when it is constructed.
+
+- RBAC: a rule applies to the principal's roles (`"*"` means everyone).
+- Deny wins. Anything not allowed is denied.
+- ABAC row level: `row: [{ property: "orgId", attribute: "orgIds" }]` means the
+  object's `orgId` must be in the principal's `orgIds` attribute. A missing
+  value never matches.
+- Parameter limits: `maxParam: { amountCents: "maxCreditCents" }`.
+- Column level: PII properties are hidden unless the allow rule has
+  `columns.pii`. `columns.deny` hides columns from reads and blocks actions that
+  touch them. A deny rule with only `columns` denies just those columns.
+  `redact(principal, type, props)` gives the filtered view for reads.
+
+### Audit log
+
+Every outcome is appended to `ontology_audit` (migration
+`supabase/migrations/20261220180000_ontology_audit.sql`): `dry_run`, `applied`,
+`denied` (policy) and `rejected` (precondition or conflict). Invalid parameters
+and unknown targets are not logged. Each entry
+`{ seq, at, actor, roles, action, target, outcome, params, reason?, plan?, prevHash }`
+is hashed with sha256 over canonical JSON (sorted keys). Each hash includes the
+previous entry's hash, starting from 64 zeros. Appends are serialised with an
+advisory lock, and an applied entry is written in the same transaction as its
+edits.
+
+A trigger refuses every `update`, `delete` and `truncate` on the table.
+`verifyAudit()` recomputes the whole chain and reports the first entry that was
+edited, reordered or removed. That catches someone who turns the trigger off.
+Use `auditLog({ afterSeq, limit, action, actor })` to read it.
+
+### Revenue actions (`src/ontology/revenue-actions.ts`)
+
+Neither action moves money or calls Stripe. They change ontology records only.
+
+- `change_plan` (Subscription; `planId`, `reason?`): the subscription must be
+  trialing, active or past_due, and the new plan must be a different plan of the
+  same product. It sets `planId` and `updatedAt`, and recomputes
+  `monthlyAmountCents` the same way the lineage derivation does (price x seats if
+  per seat, yearly / 12, rounded). The plan's effects state the MRR/ARR delta.
+- `issue_credit` (Invoice; `amountCents` 1..100,000,000, `reason`): the invoice
+  must be open or paid. It creates a `CreditNote` with status `pending`, up to
+  the paid amount (or the amount due, if open) minus the credit notes already on
+  that invoice that are not void. Finance issues the real credit in Stripe.
+- `CreditNote` and its links `credited_to` (-> Customer) and `credits_invoice`
+  (-> Invoice) are added by `registerCreditNoteType(reg)`, so the base seed stays
+  the six core types.
+- `REVENUE_POLICIES`:
+  - `finance` may do everything, PII included.
+  - `billing_agent` (AI agents) may read without PII and dry-run anything. It
+    may apply `change_plan` only to subscriptions of its own `orgIds`, and
+    `issue_credit` only for its own orgs and up to `maxCreditCents`.
+  - `viewer` may read without PII.
+  - `suspended` may do nothing.
+- `bindActionLineage(graph, engine)` adds a consumer `action.<name>` that reads
+  every field the action touches, filters on or reads. For actions that create
+  objects it also adds a transform that feeds and derives them. That way
+  `impact(field:Plan.priceCents)` reaches `change_plan`, and CreditNote fields
+  are not provenance gaps.
+
+### Agent surface
+
+`toolDescriptors()` returns one MCP-style tool per action:
+`ontology_action_<name>`, with the description, its preconditions and a JSON
+Schema `inputSchema` (`targetPk`, `dryRun` defaulting to true, and the typed
+parameters). HTTP routes are the next step.
+
 ## Changelog and persistence
 
 Every registration, update and deprecation adds a frozen changelog entry:
@@ -252,9 +351,12 @@ dependency order. It rejects:
 
 1. Add or change definitions in `src/ontology/revenue.ts`, or in a new
    `register*Ontology(reg)` function for another product.
-2. Add tests next to `test/ontology/registry.test.ts`, `store.test.ts`, `metrics.test.ts` and `lineage.test.ts`. `npm test` runs
+2. Add tests next to `test/ontology/registry.test.ts`, `store.test.ts`, `metrics.test.ts`, `lineage.test.ts` and `actions.test.ts`. `npm test` runs
    everything under `test/`.
 3. For a breaking schema change, use `updateObjectType(..., { allowBreaking: true })`.
    First fix any links or metrics that the change would strand.
 4. Declare where new data comes from (`addSource` + `mapColumn`) and who reads it
    (`addNode({ kind: "consumer" })` + a `reads` edge), so `impact()` can find them.
+5. New actions: write an `ActionTypeDef`, register it with `engine.register()`,
+   add a policy rule for who may apply it, then `bindActionLineage()`. Keep
+   `plan()` free of side effects: it only reads, and the engine writes.
