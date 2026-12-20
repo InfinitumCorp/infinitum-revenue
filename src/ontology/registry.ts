@@ -280,6 +280,15 @@ export class OntologyRegistry {
 
   // ---------------------------------------------------------------- metrics
 
+  /** Validate a filter against an object type's schema (used by the object store's search). */
+  validateFilterFor(typeName: string, f: Filter): ValidationIssue[] {
+    const type = this.objectTypes.get(typeName);
+    if (!type) return [{ path: "", message: `${typeName} is not a registered object type` }];
+    const issues: ValidationIssue[] = [];
+    this.validateFilter(type, f, "filter", 0, issues);
+    return issues;
+  }
+
   private validateFilter(type: ObjectType, f: Filter, path: string, depth: number, issues: ValidationIssue[]) {
     if (depth > MAX_FILTER_DEPTH) { issues.push({ path, message: "filter is nested too deeply" }); return; }
     if (!f || typeof f !== "object") { issues.push({ path, message: "must be a filter object" }); return; }

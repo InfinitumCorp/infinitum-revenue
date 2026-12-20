@@ -343,3 +343,40 @@ update orders set items = (items #>> '{}')::jsonb where jsonb_typeof(items) = 's
 update orders set shipping = (shipping #>> '{}')::jsonb where jsonb_typeof(shipping) = 'string';
 update audit_log set detail = (detail #>> '{}')::jsonb where jsonb_typeof(detail) = 'string';
 `;
+
+/**
+ * Ontology object store (20 Dec 2026). Instances of the governed object types in
+ * src/ontology (Customer, Subscription, ...) as validated JSON, plus the links
+ * between them, and the registry snapshot that defines both. Search, traversal and
+ * metric queries run over these tables. Its own migration so the applied ones stay untouched.
+ */
+export const ONTOLOGY_SCHEMA_SQL = String.raw`
+create table if not exists ontology_registry (
+  id text primary key,
+  snapshot jsonb not null,
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists ontology_objects (
+  object_type text not null,
+  pk text not null,
+  props jsonb not null,
+  version integer not null default 1,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (object_type, pk)
+);
+create index if not exists ontology_objects_props_idx on ontology_objects using gin (props);
+
+create table if not exists ontology_links (
+  link_type text not null,
+  source_type text not null,
+  source_pk text not null,
+  target_type text not null,
+  target_pk text not null,
+  created_at timestamptz not null default now(),
+  primary key (link_type, source_pk, target_pk)
+);
+create index if not exists ontology_links_source_idx on ontology_links(source_type, source_pk);
+create index if not exists ontology_links_target_idx on ontology_links(target_type, target_pk);
+`;

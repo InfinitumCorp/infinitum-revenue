@@ -11,7 +11,7 @@ Status (built incrementally, see `../PROGRESS-12h.md`):
 |---|---|
 | Registry: object types, link types, metrics, write validation, versioning, snapshots | done (`src/ontology/registry.ts`) |
 | Revenue domain seed | done (`src/ontology/revenue.ts`) |
-| Object/link store with persistence, search, traversal | not yet |
+| Object/link store with persistence, search, traversal | done (`src/ontology/store.ts`) |
 | Metric evaluation (group-by) | not yet |
 | Lineage and impact analysis | not yet |
 | Action types, policies, dry-run, hash-chained audit | not yet |
@@ -152,7 +152,7 @@ dependency order. It rejects:
 
 1. Add or change definitions in `src/ontology/revenue.ts`, or in a new
    `register*Ontology(reg)` function for another product.
-2. Add tests next to `test/ontology/registry.test.ts`. `npm test` runs
+2. Add tests next to `test/ontology/registry.test.ts` and `test/ontology/store.test.ts`. `npm test` runs
    everything under `test/`.
 3. For a breaking schema change, use `updateObjectType(..., { allowBreaking: true })`.
    First fix any links or metrics that the change would strand.
