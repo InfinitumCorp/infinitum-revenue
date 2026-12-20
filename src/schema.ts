@@ -380,3 +380,16 @@ create table if not exists ontology_links (
 create index if not exists ontology_links_source_idx on ontology_links(source_type, source_pk);
 create index if not exists ontology_links_target_idx on ontology_links(target_type, target_pk);
 `;
+
+/**
+ * Ontology lineage (20 Dec 2026): the declared sources, columns, transforms and
+ * consumers plus the edges between them, as one validated snapshot per graph id.
+ * Edges derived from the registry are not stored; they are rebuilt on load.
+ */
+export const ONTOLOGY_LINEAGE_SCHEMA_SQL = String.raw`
+create table if not exists ontology_lineage (
+  id text primary key,
+  snapshot jsonb not null,
+  updated_at timestamptz not null default now()
+);
+`;

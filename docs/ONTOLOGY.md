@@ -13,7 +13,7 @@ Status (built incrementally, see `../PROGRESS-12h.md`):
 | Revenue domain seed | done (`src/ontology/revenue.ts`) |
 | Object/link store with persistence, search, traversal | done (`src/ontology/store.ts`) |
 | Metric evaluation (group-by, scoped) | done (`src/ontology/metrics.ts`) |
-| Lineage and impact analysis | not yet |
+| Lineage, provenance and impact analysis | done (`src/ontology/lineage.ts`, `src/ontology/revenue-lineage.ts`) |
 | Action types, policies, dry-run, hash-chained audit | not yet |
 | HTTP / agent tool surface | not yet |
 
@@ -159,6 +159,81 @@ Metrics:
 `mrr`, `arr`, `churn_rate` and `ltv` are tagged `kpi`. `churn_rate` is a
 lifetime ratio for now; a period window comes with the metric engine.
 
+## Lineage and impact analysis (`LineageGraph`)
+
+Data flows from upstream to downstream:
+
+```
+source (table / api / file) -> column -> transform -> object / field
+object -> field -> link / metric -> metric -> consumer (agent, action, report)
+```
+
+Node ids are `kind:name`, for example `source:postgres.orgs`,
+`column:postgres.orgs.name`, `transform:normalise_monthly_amount`,
+`object:Customer`, `field:Customer.name`, `link:has_subscription`,
+`metric:mrr` and `consumer:agent.revenue_analyst`. Use `nodeId.*` to build them.
+
+There are two kinds of edges.
+
+**Registry edges** are derived from the registry. Call `refresh()` after the
+registry changes. They are never stored, so they cannot drift from the
+definitions:
+
+- `has_field`: from an object to each of its fields.
+- `keys`: from the primary key on each side, and from the foreign-key field, to the link.
+- `computes`: from what a metric reads to the metric. That is the aggregated
+  property (or the object, for a plain count), every filter property and
+  every `groupableBy` property.
+- `composes`: from a component metric to a ratio, product or scale metric.
+
+**Declared edges** are recorded with `addSource` (which adds the `has_column`
+edges), `addNode`, `addEdge` and `mapColumn`:
+
+| kind | from | to |
+|---|---|---|
+| `feeds` | source, column, transform | transform, object |
+| `maps_to` | column | field (field-level; `via` names the transform) |
+| `derives` | field, column, transform | transform, field (computed fields) |
+| `reads` | anything except a consumer | consumer |
+
+Both ends must exist, the kinds must be allowed for that edge, and `via` must be
+a declared transform. An edge that would create a cycle is rejected. Each
+declared edge stores `recordedAt` and `recordedBy`. Every node added, edge added
+and edge removed goes into an append-only `changelog()`. Registry edges cannot
+be removed by hand.
+
+`impact(id)` walks downstream (breadth-first, shortest path per node) and returns
+`{ nodes: [{ id, kind, depth, path, deprecated? }], byKind, truncated }`. It
+answers "what breaks if this column, field or metric changes". `provenance(id)`
+walks upstream the same way. Limits: depth 32 and 10,000 nodes (both settable
+lower). When a limit cuts the walk short, `truncated` is set.
+`unsourcedFields()` lists the ontology fields that have no upstream
+`maps_to` or `derives` edge.
+
+Seeded revenue lineage (`buildRevenueLineage(reg)`):
+
+- `postgres.orgs`, `postgres.subscriptions`, `postgres.payments` and
+  `postgres.usage_events` map column by column into Customer, Subscription,
+  Payment and UsageRecord. Each goes through its own `pg_row_mapping.<table>`
+  transform. A test checks that every mapped column exists in `src/schema.ts`.
+- `catalog.PLANS` (`src/catalog.ts`) loads into Plan, and `stripe.invoices`
+  into Invoice. `Invoice.orgId` is derived from the Stripe `customer` together
+  with `orgs.provider_customer_id`.
+- `Subscription.monthlyAmountCents` is derived from Plan `priceCents`,
+  `interval` and `perSeat`, plus Subscription `quantity` and `planId`. So
+  `impact("column:catalog.PLANS.priceCents")` reaches `mrr`, `arr`, `arpa`,
+  `ltv` and whoever reads them, but not `churn_rate`.
+- Known gaps (reported by `unsourcedFields()`): `Payment.invoiceId`,
+  `Subscription.canceledAt` and `UsageRecord.subscriptionId` have no column yet.
+
+Persistence: `saveLineage(db, graph, id)` and `loadLineage(db, registry, id)`
+use the `ontology_lineage` table (migration
+`supabase/migrations/20261220160000_ontology_lineage.sql`). Only declared nodes,
+declared edges and the changelog are stored. Loading re-derives the registry
+edges and re-validates every declared edge. A snapshot is rejected if it has a
+cycle, a column moved to another source, an ontology node smuggled in as
+declared, or an edge to a field the registry no longer has.
+
 ## Changelog and persistence
 
 Every registration, update and deprecation adds a frozen changelog entry:
@@ -177,7 +252,9 @@ dependency order. It rejects:
 
 1. Add or change definitions in `src/ontology/revenue.ts`, or in a new
    `register*Ontology(reg)` function for another product.
-2. Add tests next to `test/ontology/registry.test.ts` and `test/ontology/store.test.ts`. `npm test` runs
+2. Add tests next to `test/ontology/registry.test.ts`, `store.test.ts`, `metrics.test.ts` and `lineage.test.ts`. `npm test` runs
    everything under `test/`.
 3. For a breaking schema change, use `updateObjectType(..., { allowBreaking: true })`.
    First fix any links or metrics that the change would strand.
+4. Declare where new data comes from (`addSource` + `mapColumn`) and who reads it
+   (`addNode({ kind: "consumer" })` + a `reads` edge), so `impact()` can find them.
