@@ -12,7 +12,7 @@ Status (built incrementally, see `../PROGRESS-12h.md`):
 | Registry: object types, link types, metrics, write validation, versioning, snapshots | done (`src/ontology/registry.ts`) |
 | Revenue domain seed | done (`src/ontology/revenue.ts`) |
 | Object/link store with persistence, search, traversal | done (`src/ontology/store.ts`) |
-| Metric evaluation (group-by) | not yet |
+| Metric evaluation (group-by, scoped) | done (`src/ontology/metrics.ts`) |
 | Lineage and impact analysis | not yet |
 | Action types, policies, dry-run, hash-chained audit | not yet |
 | HTTP / agent tool surface | not yet |
@@ -93,6 +93,31 @@ Composite metrics can only reference registered, non-deprecated metrics.
 Self-references and cycles are refused. `groupableBy` is allowed only when the
 whole computation is over a single object type. Grouping by `json` or `pii`
 properties is refused.
+
+### Evaluating metrics (`MetricEngine`)
+
+`new MetricEngine(db, registry).evaluate(name, { groupBy?, where? })` computes
+a metric from the objects in the store. It returns
+`{ metric, version, unit, groupBy, total, groups: [{ key, value }], formula, warnings }`.
+
+- Each `aggregate` compiles to one parameterised SQL query over
+  `ontology_objects`, combining the metric's own filter with the caller's
+  `where` (AND). Composite metrics evaluate their parts with the same grouping
+  and scope, then combine them group by group.
+- `groupBy` may only use the metric's `groupableBy` properties: at most 3, no
+  duplicates, and at most 1000 groups. Groups are ordered by key. `total` is
+  always the ungrouped value over the scoped population.
+- `where` is a governed filter on the metric's base object type. It narrows
+  the population; it cannot change the formula.
+- Empty populations: `sum`, `count` and `count_distinct` give 0, while
+  `avg`, `min` and `max` give `null`. Division by zero gives `null`, so LTV is
+  `null`, not infinite, while churn is 0. If a group is missing from one part
+  of a composite metric, that part takes its empty value.
+- `min`/`max` of a timestamp gives epoch milliseconds.
+- Deprecated metrics still evaluate, but with a warning. `formula` expands the
+  canonical computation down to aggregates, for example
+  ARR = `(sum(Subscription.monthlyAmountCents | status in ["active","past_due"])) x 12`.
+- `evaluateMany(names, query)` evaluates 1 to 20 metrics with the same query.
 
 ## Revenue domain (`buildRevenueOntology()`)
 
