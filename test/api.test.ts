@@ -509,6 +509,16 @@ describe("contracts, licences, referrals", () => {
 });
 
 describe("refunds and disputes", () => {
+  it("ignores refunds on a zero-value payment instead of dividing by zero", async () => {
+    const { orgId, apiKey } = await signup("CrV");
+    const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_100" });
+    await webhook({ kind: "checkout.completed", sessionId: co.body.id, paymentIntentId: "pi_zero", purpose: "credits", ref: "credits_100", orgId, amountCents: 0 } as any);
+    const before = (await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents;
+    const r = await webhook({ kind: "charge.refunded", paymentIntentId: "pi_zero", amountCents: 500 } as any);
+    expect(r.refund.applied).toBe(false);
+    expect((await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents).toBe(before);
+  });
+
   it("writes no zero-value ledger row when a refund claws back nothing", async () => {
     const { orgId, apiKey } = await signup("CrZ");
     const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_100" });

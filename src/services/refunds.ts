@@ -91,6 +91,8 @@ export async function applyRefund(db: Db, a: { paymentIntentId: string; cumulati
     return { applied: false, reason: "unmatched" };
   }
   const amount = Number(p.amount_cents);
+  // A zero-value payment has nothing to return, and the pro-rata maths below would divide by zero.
+  if (!(amount > 0)) return { applied: false, reason: "no_value" };
   const cumulative = Math.min(amount, a.cumulativeCents);
   const delta = cumulative - Number(p.refunded_cents);
   if (delta <= 0) return { applied: false, reason: "already_applied" };
