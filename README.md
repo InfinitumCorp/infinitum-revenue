@@ -121,6 +121,13 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `GET /v1/admin/orgs/:id/api-keys`, `POST /v1/admin/orgs/:id/api-keys/revoke` | Operator: list an org's keys, and revoke one (`keyId`) or all of them at once, with a `reason` kept in the audit log. Revoking the last key of an org with no Cumulus ID link needs `lockOut: true` (else 409 `would_lock_out`); no replacement key is issued and there is no route to restore access. It does not end Cumulus ID token or billing hub access, and does not cancel subscriptions |
 | `POST /v1/referral-codes` | Create a partner code |
 | `GET /v1/engagements` | Client view of engagements and milestones |
+| `GET /v1/ontology/schema`, `GET /v1/ontology/tools` | Ontology (docs/ONTOLOGY.md): governed object types, link types, metrics and actions, and MCP-style tool descriptors for agents |
+| `GET /v1/ontology/objects/:type/:pk`, `POST /v1/ontology/objects/:type/search` | Read/search the caller's own ontology rows (policy-filtered; other orgs' keys answer 404). `POST` body: `filter`, `orderBy`, `limit`, `offset` |
+| `GET /v1/ontology/objects/:type/:pk/neighbours`, `POST .../traverse` | Link traversal over the caller's readable rows (depth limit 6) |
+| `POST /v1/ontology/actions/:name` | Dry-run (default) or apply a governed action (`targetPk`, `dryRun: false`, typed params). Org keys may only dry-run `change_plan` on their own subscriptions |
+| `POST /v1/admin/ontology/metrics/:name`, `POST /v1/admin/ontology/paths` | Operator: evaluate a governed metric (MRR, ARR, churn rate, LTV; optional `groupBy`/`where`) and shortest link paths |
+| `GET /v1/admin/ontology/lineage`, `.../lineage/impact`, `.../lineage/provenance`, `.../lineage/unsourced` | Operator: lineage graph, downstream impact and upstream provenance of an object or field, fields with no known source |
+| `GET /v1/admin/ontology/audit`, `GET /v1/admin/ontology/audit/verify` | Operator: append-only hash-chained action audit log and its integrity check |
 | `POST /v1/licences/verify`, `GET /v1/licences/public-key` | Verify a signed licence (devices can verify offline with the public key) |
 | `POST /v1/webhooks/payments` | Stripe webhook (signature-verified, processed once) |
 | **Admin** | `orgs/:id/approve`, `orgs/:id/verify-defense`, `orgs/:id/usage`, `engagements`, `milestones/:id/invoice`, `orders/:id/invoice-balance`, `orders/:id/fulfil`, `licences` (issue/revoke), `usage/flush`, `reports/revenue` |
