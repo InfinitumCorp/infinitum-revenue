@@ -537,6 +537,20 @@ describe("refunds and disputes", () => {
     expect(report.body.marketplace.gmv).toBe(0);
   });
 
+  it("reverses exactly the contributor share across partial licence refunds despite rounding", async () => {
+    const seller = await signup("S", "individual");
+    const buyer = await signup("B");
+    await call("POST", "/v1/consents", seller.apiKey, { product: "hrvst" });
+    const a = await call("POST", "/v1/marketplace/assets", seller.apiKey, { product: "hrvst", title: "t", permittedUses: ["research"], priceCents: 10000, contentHash: "sha256:" + "c".repeat(64) });
+    const lic = await call("POST", `/v1/marketplace/assets/${a.body.id}/licence`, buyer.apiKey, { use: "research" });
+    await webhook({ kind: "checkout.completed", sessionId: "cs", paymentIntentId: "pi_lp", purpose: "licence", ref: lic.body.licenceId, orgId: buyer.orgId, amountCents: 10000 } as any);
+    const reversed: number[] = [];
+    for (const c of [3333, 6666, 10000]) reversed.push((await webhook({ kind: "charge.refunded", paymentIntentId: "pi_lp", amountCents: c } as any)).refund.contributorReversedCents);
+    expect(reversed.reduce((x, y) => x + y, 0)).toBe(8500);
+    const e = (await call("GET", "/v1/earnings", seller.apiKey)).body;
+    expect(e.availableCents + e.pendingCents).toBe(0);
+  });
+
   it("refuses and fully refunds a licence paid after consent was withdrawn, without crediting the contributor", async () => {
     const seller = await signup("S2", "individual");
     const buyer = await signup("B2");

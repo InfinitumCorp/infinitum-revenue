@@ -96,7 +96,6 @@ export async function applyRefund(db: Db, a: { paymentIntentId: string; cumulati
   if (delta <= 0) return { applied: false, reason: "already_applied" };
   await db.query("update payments set refunded_cents=$2 where payment_intent_id=$1", [p.payment_intent_id, cumulative]);
   const full = cumulative >= amount;
-  const share = delta / amount;
   const ref = `${p.payment_intent_id}:${a.eventId}`;
   const detail: Record<string, unknown> = { purpose: p.purpose, ref: p.ref, refundedCents: delta, full };
 
@@ -117,7 +116,10 @@ export async function applyRefund(db: Db, a: { paymentIntentId: string; cumulati
       if (!l) break;
       // A licence refused at payment time (asset no longer live) never credited the contributor.
       const [credited] = await db.query("select 1 from earnings_ledger where source='licence' and ref=$1", [l.id]);
-      const reverse = credited ? Math.floor(Number(l.contributor_cents) * share) : 0;
+      // Cumulative target, so repeated partial refunds still reverse exactly the contributor's share on a full refund.
+      const target = credited ? Math.floor((Number(l.contributor_cents) * cumulative) / amount) : 0;
+      const [doneRev] = await db.query("select coalesce(-sum(delta_cents),0)::bigint as cents from earnings_ledger where source='reversal' and starts_with(ref, $1)", [`${p.payment_intent_id}:`]);
+      const reverse = Math.max(0, target - Number(doneRev!.cents));
       if (reverse > 0)
         await db.query(`insert into earnings_ledger (id, org_id, delta_cents, source, ref) values ($1,$2,$3,'reversal',$4)
           on conflict (source, ref) do nothing`, [newId("ern"), l.contributor_org_id, -reverse, ref]);
