@@ -15,7 +15,7 @@ Status (built incrementally, see `../PROGRESS-12h.md`):
 | Metric evaluation (group-by, scoped) | done (`src/ontology/metrics.ts`) |
 | Lineage, provenance and impact analysis | done (`src/ontology/lineage.ts`, `src/ontology/revenue-lineage.ts`) |
 | Action types, policies, dry-run, hash-chained audit | done (`src/ontology/actions.ts`, `src/ontology/policy.ts`, `src/ontology/revenue-actions.ts`) |
-| HTTP / agent tool surface | tool descriptors done (`ActionEngine.toolDescriptors()`); HTTP routes not yet |
+| HTTP / agent tool surface | done (`src/ontology/http.ts`, mounted in `src/app.ts`; tool descriptors in `ActionEngine.toolDescriptors()`) |
 
 ## Object types
 
@@ -319,6 +319,10 @@ Neither action moves money or calls Stripe. They change ontology records only.
     may apply `change_plan` only to subscriptions of its own `orgIds`, and
     `issue_credit` only for its own orgs and up to `maxCreditCents`.
   - `viewer` may read without PII.
+  - `customer` (an org calling the API with its own key, `attributes.orgIds =
+    [<its id>]`) reads its own Customer row and the rows carrying its `orgId`,
+    PII included since it is its own data, and the public Plan catalogue. It
+    may dry-run `change_plan` on its own subscriptions and apply nothing.
   - `suspended` may do nothing.
 - `bindActionLineage(graph, engine)` adds a consumer `action.<name>` that reads
   every field the action touches, filters on or reads. For actions that create
@@ -331,7 +335,74 @@ Neither action moves money or calls Stripe. They change ontology records only.
 `toolDescriptors()` returns one MCP-style tool per action:
 `ontology_action_<name>`, with the description, its preconditions and a JSON
 Schema `inputSchema` (`targetPk`, `dryRun` defaulting to true, and the typed
-parameters). HTTP routes are the next step.
+parameters).
+
+`GET /v1/ontology/tools` (or `/v1/admin/ontology/tools`) lists those action
+tools plus the read tools: `ontology_get_object`, `ontology_search` and
+`ontology_traverse`; the operator also gets `ontology_metric` and
+`ontology_impact`. Each tool's `inputSchema` matches the body of the route
+below, so an agent can call the HTTP route or map it onto a tool call.
+
+## HTTP API
+
+The ontology is one Hono router (`ontologyRoutes` in `src/ontology/http.ts`),
+mounted twice in `src/app.ts`:
+
+| Prefix | Auth | Principal | Sees |
+|---|---|---|---|
+| `/v1/ontology` | org API key or Cumulus ID | `org:<orgId>`, role `customer`, attribute `orgIds: [<orgId>]` | its own rows only |
+| `/v1/admin/ontology` | admin API key | `admin:operator`, role `finance` | everything, PII included |
+
+Every object returned passes through `PolicyEngine.redact()`. Org callers'
+searches are also scoped in SQL (`orgScope`: `Customer.id = orgId`, any type
+with an `orgId` property by `orgId`; `Plan` is the public catalogue), so pages
+and `nextOffset` hold only their own rows. A row the caller may not read is
+answered like a missing one (404, same message) so keys cannot be probed.
+Filtering or sorting on a hidden column is a 403. `traverse` keeps only objects
+the caller may read whose whole path is readable, so a walk cannot step into
+another org's rows to reach something else.
+
+### Routes
+
+All bodies are JSON. Errors use the API's usual shape:
+`{ error: { code, message, issues?, audit? } }`. Statuses: `invalid` 400,
+`forbidden` 403, `not_found` 404, `conflict` 409, `precondition` 422.
+
+Read routes (both mounts):
+
+| Route | Body / query | Returns |
+|---|---|---|
+| `GET /schema` | - | object types, link types, metrics (with expanded `formula`), actions |
+| `GET /tools` | - | MCP-style tool descriptors (see above) |
+| `GET /objects/:type/:pk` | - | one object, policy-filtered |
+| `POST /objects/:type/search` | `{ filter?, orderBy?, limit?, offset? }` | `{ objects, nextOffset? }`; `limit` max 500 |
+| `GET /objects/:type/:pk/neighbours` | `?linkType=&direction=&limit=` | `{ neighbours: [{ via, object }] }` |
+| `POST /objects/:type/:pk/traverse` | `{ linkTypes?, direction?, maxDepth?, maxObjects? }` | `{ root, truncated, objects: [{ depth, via, object }] }` |
+| `POST /actions/:name` | `{ targetPk, dryRun?, ...params }` | dry-run plan or applied result, plus `audit` |
+
+`POST /actions/:name` defaults to `dryRun: true`; pass `dryRun: false` to
+apply. Org callers may only dry-run `change_plan` on their own subscriptions
+(plan changes go through Checkout). An org caller's action on a target it
+cannot read answers 404 and is not audited.
+
+Operator-only routes (`/v1/admin/ontology`):
+
+| Route | Body / query | Returns |
+|---|---|---|
+| `POST /metrics/:name` | `{ groupBy?, where? }` | metric evaluation (see Metric engine) |
+| `POST /paths` | `{ from: {type, pk}, to: {type, pk}, linkTypes?, direction?, maxDepth?, limit? }` | `{ paths }` |
+| `GET /lineage` | - | `{ nodes, edges }` |
+| `GET /lineage/impact` | `?node=&maxDepth=&maxNodes=` | everything downstream of `node` |
+| `GET /lineage/provenance` | `?node=&maxDepth=&maxNodes=` | everything upstream of `node` |
+| `GET /lineage/unsourced` | - | `{ fields }` with no known source |
+| `GET /audit` | `?afterSeq=&limit=&action=&actor=` | `{ entries }` from the audit log |
+| `GET /audit/verify` | - | `{ ok, checked, ... }` from `verifyAudit()` |
+
+The ontology tables are created by `migrate()` and the migrations under
+`supabase/migrations/` (`ontology_objects`, `ontology_links`,
+`ontology_registry`, `ontology_lineage`, `ontology_audit`). The router is
+built lazily on the first request, so the app starts even when the ontology
+tables are empty.
 
 ## Changelog and persistence
 
@@ -351,7 +422,7 @@ dependency order. It rejects:
 
 1. Add or change definitions in `src/ontology/revenue.ts`, or in a new
    `register*Ontology(reg)` function for another product.
-2. Add tests next to `test/ontology/registry.test.ts`, `store.test.ts`, `metrics.test.ts`, `lineage.test.ts` and `actions.test.ts`. `npm test` runs
+2. Add tests next to `test/ontology/registry.test.ts`, `store.test.ts`, `metrics.test.ts`, `lineage.test.ts`, `actions.test.ts` and `api.test.ts`. `npm test` runs
    everything under `test/`.
 3. For a breaking schema change, use `updateObjectType(..., { allowBreaking: true })`.
    First fix any links or metrics that the change would strand.

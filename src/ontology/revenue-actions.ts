@@ -137,6 +137,10 @@ export const REVENUE_ACTIONS = [changePlan, issueCredit];
  * Default policies. finance: everything, PII included. billing_agent (AI agents):
  * read without PII, dry-run anything, apply only for its own orgs and credits up to
  * its maxCreditCents. viewer: read without PII. suspended: nothing.
+ * customer (an org calling the API with its own key, attributes.orgIds = [its id]):
+ * reads its own Customer row and the rows that carry its orgId, PII included since
+ * it is its own data; reads the public Plan catalogue; may dry-run change_plan on
+ * its own subscriptions; may apply nothing (plan changes go through Checkout).
  */
 export const REVENUE_POLICIES: PolicyRule[] = [
   { id: "suspended", effect: "deny", roles: ["suspended"], operations: ["read", "dry_run", "apply"], description: "Suspended principals can do nothing." },
@@ -150,6 +154,19 @@ export const REVENUE_POLICIES: PolicyRule[] = [
   {
     id: "agent.issue_credit", effect: "allow", roles: ["billing_agent"], operations: ["apply"], actions: ["issue_credit"],
     objectTypes: ["Invoice"], row: [{ property: "orgId", attribute: "orgIds" }], maxParam: { amountCents: "maxCreditCents" },
+  },
+  {
+    id: "customer.read.self", effect: "allow", roles: ["customer"], operations: ["read"], objectTypes: ["Customer"],
+    row: [{ property: "id", attribute: "orgIds" }], columns: { pii: true },
+  },
+  {
+    id: "customer.read.owned", effect: "allow", roles: ["customer"], operations: ["read"],
+    objectTypes: ["Subscription", "Invoice", "Payment", "UsageRecord", "CreditNote"], row: [{ property: "orgId", attribute: "orgIds" }], columns: { pii: true },
+  },
+  { id: "customer.read.plans", effect: "allow", roles: ["customer"], operations: ["read"], objectTypes: ["Plan"] },
+  {
+    id: "customer.dry_run.change_plan", effect: "allow", roles: ["customer"], operations: ["dry_run"], actions: ["change_plan"],
+    objectTypes: ["Subscription"], row: [{ property: "orgId", attribute: "orgIds" }],
   },
 ];
 
