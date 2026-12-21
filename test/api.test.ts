@@ -509,6 +509,16 @@ describe("contracts, licences, referrals", () => {
 });
 
 describe("refunds and disputes", () => {
+  it("writes no zero-value ledger row when a refund claws back nothing", async () => {
+    const { orgId, apiKey } = await signup("CrZ");
+    const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_100" });
+    await webhook({ kind: "checkout.completed", sessionId: co.body.id, paymentIntentId: "pi_cz", purpose: "credits", ref: "credits_100", orgId, amountCents: 100000 } as any);
+    const before = (await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents;
+    const r = await webhook({ kind: "charge.refunded", paymentIntentId: "pi_cz", amountCents: 1 } as any);
+    expect(r.refund.creditsClawedBackCents).toBe(0);
+    expect((await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents).toBe(before);
+  });
+
   it("claws back exactly the pack credits across partial refunds despite rounding", async () => {
     const { orgId, apiKey } = await signup("Cr");
     const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_100" });
