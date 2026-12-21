@@ -88,6 +88,15 @@ describe("ontology sync: revenue system of record", () => {
     expect(mrr.total).toBe(2900 + 4900 * 3 + 300);
   });
 
+  it("derives canceledAt from updated_at for canceled subscriptions only", async () => {
+    await seedTables();
+    await db.query("update subscriptions set updated_at = $1 where id = 'sub_2'", ["2026-12-05T08:00:00Z"]);
+    await syncRevenueOntology(db, store);
+    const canceled = (await store.getObject("Subscription", "sub_2"))!.properties;
+    expect(new Date(String(canceled.canceledAt)).toISOString()).toBe("2026-12-05T08:00:00.000Z");
+    expect((await store.getObject("Subscription", "sub_1"))!.properties.canceledAt).toBeUndefined();
+  });
+
   it("is idempotent: unchanged rows keep their version, changed rows replace the object", async () => {
     await seedTables();
     await syncRevenueOntology(db, store);

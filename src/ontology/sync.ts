@@ -147,6 +147,8 @@ export async function syncRevenueOntology(db: Db, store: OntologyStore, opts: Sy
       // monthlyAmountCents is derived, not stored in the table: plan price x seats, yearly / 12, rounded.
       for (const it of items) {
         const plan = planById.get(String(it.props.planId));
+        // canceledAt is derived: a canceled row's updated_at is when it was canceled.
+        if (it.props.status === "canceled" && it.props.updatedAt != null) it.props.canceledAt = it.props.updatedAt;
         if (plan) it.props.monthlyAmountCents = monthlyAmountCents(plan as unknown as Record<string, unknown>, Number(it.props.quantity ?? 1));
       }
     }

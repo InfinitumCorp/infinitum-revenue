@@ -232,8 +232,10 @@ Seeded revenue lineage (`buildRevenueLineage(reg)`):
 - `Payment.invoiceId` is derived from `payments.ref` together with
   `payments.purpose`: the table has no `invoice_id` column, an invoice payment
   keeps the invoice id in `ref` (`recordInvoicePayment`).
-- Known gaps (reported by `unsourcedFields()`): `Subscription.canceledAt` and
-  `UsageRecord.subscriptionId` have no column yet.
+- `Subscription.canceledAt` is derived: for a canceled row, `updated_at` is the
+  cancel time (transform `canceled_at_from_status`).
+- Known gap (reported by `unsourcedFields()`): `UsageRecord.subscriptionId` has
+  no column yet.
 
 Persistence: `saveLineage(db, graph, id)` and `loadLineage(db, registry, id)`
 use the `ontology_lineage` table (migration
