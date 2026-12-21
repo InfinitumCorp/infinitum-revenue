@@ -17,6 +17,7 @@ import { conjureRoutesFromEnv, type ConjureRouteHandler } from "./conjure/conjur
 import * as drop from "./services/drop.js";
 import { geoMiddleware } from "./geo/hook.js";
 import { looksLikeJwt } from "./cid.js";
+import { buildOntologyState, ontologyErrorResponse, ontologyRoutes, orgScope, type OntologyState } from "./ontology/http.js";
 
 /** How the caller proved who they are: an org API key, the billing hub's partner key, or a Cumulus ID token. */
 type Env = { Variables: { org: billing.Org; via: "api_key" | "partner" | "cid" } };
@@ -39,6 +40,8 @@ export function createApp(ctx: Ctx, opts: { conjure?: ConjureRouteHandler } = {}
   app.onError((err, c) => {
     if (err instanceof AppError) return c.json({ error: { code: err.code, message: err.message } }, err.status as any);
     if (err instanceof ZodError) return c.json({ error: { code: "invalid_request", message: "Invalid request", issues: err.issues } }, 400);
+    const onto = ontologyErrorResponse(err);
+    if (onto) return c.json(onto.body, onto.status as any);
     console.error(err);
     return c.json({ error: { code: "internal", message: "Internal error" } }, 500);
   });
@@ -247,6 +250,12 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
     return c.json(await market.markPayoutFailed(db, c.req.param("id"), b.reason));
   });
 
+  // Ontology (docs/ONTOLOGY.md), built on first use. The operator acts as finance and also gets
+  // metrics, lineage, paths and the audit log; org callers get their own rows (see v1 below).
+  let ontology: OntologyState | undefined;
+  const ontologyState = () => (ontology ??= buildOntologyState(db));
+  admin.route("/ontology", ontologyRoutes(ontologyState, { operator: true, principal: () => ({ id: "admin:operator", roles: ["finance"] }) }));
+
   admin.post("/usage/flush", async (c) => c.json(await billing.flushUnreportedUsage(ctx)));
   admin.get("/reports/revenue", async (c) => c.json(await revenueReport(db)));
 
@@ -371,6 +380,12 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   });
 
   v1.get("/engagements", async (c) => c.json(await contracts.listEngagements(db, c.get("org").id)));
+
+  // Ontology for an org (and agents acting with its key): its own rows, dry-run of change_plan only.
+  v1.route("/ontology", ontologyRoutes(ontologyState, {
+    principal: (c) => { const id = c.get("org").id; return { id: `org:${id}`, roles: ["customer"], attributes: { orgIds: [id] } }; },
+    scope: (c, type) => orgScope(ontologyState().registry, c.get("org").id, type),
+  }));
 
   app.route("/v1", v1);
 
