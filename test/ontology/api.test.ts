@@ -169,7 +169,7 @@ describe("ontology API: operator (finance)", () => {
     expect((await call("GET", "/v1/admin/ontology/lineage/impact?node=nope", ADMIN)).status).toBe(400);
     const unsourced = (await call("GET", "/v1/admin/ontology/lineage/unsourced", ADMIN)).body.fields;
     expect(unsourced).not.toContain("field:Payment.invoiceId");
-    expect(unsourced).toEqual(["field:UsageRecord.subscriptionId"]);
+    expect(unsourced).toEqual([]);
 
     const paths = (await call("POST", "/v1/admin/ontology/paths", ADMIN, { from: { type: "Invoice", pk: "in_a" }, to: { type: "Plan", pk: "pro_m" } })).body.paths;
     expect(paths).toHaveLength(1);

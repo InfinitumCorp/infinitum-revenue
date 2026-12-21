@@ -97,6 +97,21 @@ describe("ontology sync: revenue system of record", () => {
     expect((await store.getObject("Subscription", "sub_1"))!.properties.canceledAt).toBeUndefined();
   });
 
+  it("derives UsageRecord.subscriptionId from the meter's product and the org's live subscription", async () => {
+    await seedTables();
+    // A canceled and a live subscription to the same product: the live one wins.
+    await db.query(`insert into subscriptions (id, org_id, plan_id, product, status, quantity, updated_at) values ($1,$2,$3,$4,$5,$6,$7)`,
+      ["sub_old", "org_a", "scalvs_pro", "scalvs", "canceled", 1, "2026-12-30T00:00:00Z"]);
+    // Usage on a product the org does not subscribe to, and on an unknown meter, stays unlinked.
+    await db.query(`insert into usage_events (id, org_id, meter, quantity, billed_as, cost_cents, idempotency_key, occurred_at)
+      values ($1,$2,$3,$4,$5,$6,$7,$8), ($9,$10,$11,$12,$13,$14,$15,$16)`,
+      ["u_2", "org_a", "cndctr_execution_credit", "5", "included", "0", "k2", T0, "u_3", "org_a", "legacy_meter", "1", "included", "0", "k3", T0]);
+    await syncRevenueOntology(db, store);
+    expect((await store.getObject("UsageRecord", "u_1"))!.properties.subscriptionId).toBe("sub_1");
+    expect((await store.getObject("UsageRecord", "u_2"))!.properties.subscriptionId).toBeUndefined();
+    expect((await store.getObject("UsageRecord", "u_3"))!.properties.subscriptionId).toBeUndefined();
+  });
+
   it("is idempotent: unchanged rows keep their version, changed rows replace the object", async () => {
     await seedTables();
     await syncRevenueOntology(db, store);

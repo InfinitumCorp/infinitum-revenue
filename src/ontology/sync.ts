@@ -13,7 +13,7 @@
 // read here. An invoice payment (purpose "invoice", ref = invoice id) gets its
 // invoiceId only when that Invoice is already in the ontology.
 
-import { PLANS, type Plan } from "../catalog.js";
+import { METERS, PLANS, type Plan } from "../catalog.js";
 import type { Db } from "../db.js";
 import { OntologyValidationError } from "./registry.js";
 import { REVENUE_TABLE_MAPPINGS } from "./revenue-lineage.js";
@@ -132,6 +132,11 @@ export async function syncRevenueOntology(db: Db, store: OntologyStore, opts: Sy
   }));
   reports.push(await writeAll(store, "Plan", planItems));
 
+  // Subscription an org holds per product, for deriving UsageRecord.subscriptionId.
+  // Live statuses win over ended ones; ties go to the most recently updated row.
+  const subByOrgProduct = new Map<string, { pk: string; rank: number; updated: string }>();
+  const meterProduct = new Map<string, string>(METERS.map((m) => [m.id, String(m.product)]));
+
   const byTable = new Map(REVENUE_TABLE_MAPPINGS.map((m) => [m.table, m]));
   for (const table of TABLE_ORDER) {
     const m = byTable.get(table);
@@ -149,7 +154,21 @@ export async function syncRevenueOntology(db: Db, store: OntologyStore, opts: Sy
         const plan = planById.get(String(it.props.planId));
         // canceledAt is derived: a canceled row's updated_at is when it was canceled.
         if (it.props.status === "canceled" && it.props.updatedAt != null) it.props.canceledAt = it.props.updatedAt;
+        const key = `${it.props.orgId}|${it.props.product}`;
+        const rank = it.props.status === "active" || it.props.status === "trialing" ? 1 : 0;
+        const updated = String(it.props.updatedAt ?? "");
+        const cur = subByOrgProduct.get(key);
+        if (!cur || rank > cur.rank || (rank === cur.rank && updated > cur.updated)) subByOrgProduct.set(key, { pk: it.pk, rank, updated });
         if (plan) it.props.monthlyAmountCents = monthlyAmountCents(plan as unknown as Record<string, unknown>, Number(it.props.quantity ?? 1));
+      }
+    }
+    if (m.type === "UsageRecord") {
+      // usage_events has no subscription column: the meter names a product, and the
+      // org's subscription to that product is the one the usage belongs to.
+      for (const it of items) {
+        const product = meterProduct.get(String(it.props.meter));
+        const sub = product ? subByOrgProduct.get(`${it.props.orgId}|${product}`) : undefined;
+        if (sub) it.props.subscriptionId = sub.pk;
       }
     }
     if (m.type === "Payment") {

@@ -143,7 +143,7 @@ describe("ontology lineage: impact and provenance (revenue domain)", () => {
       for (const col of Object.keys(m.columns)) expect(body, `${m.table}.${col}`).toMatch(new RegExp(`^\\s+${col}\\s`, "m"));
     }
     const g = buildRevenueLineage(buildRevenueOntology());
-    expect(g.unsourcedFields()).toEqual(["field:UsageRecord.subscriptionId"]);
+    expect(g.unsourcedFields()).toEqual([]);
     // Payment.invoiceId is sourced: payments has no invoice_id column, invoice payments keep it in ref.
     expect(g.provenance("field:Payment.invoiceId").nodes.map((n) => n.id)).toEqual(expect.arrayContaining(["column:postgres.payments.ref", "column:postgres.payments.purpose"]));
   });

@@ -234,8 +234,10 @@ Seeded revenue lineage (`buildRevenueLineage(reg)`):
   keeps the invoice id in `ref` (`recordInvoicePayment`).
 - `Subscription.canceledAt` is derived: for a canceled row, `updated_at` is the
   cancel time (transform `canceled_at_from_status`).
-- Known gap (reported by `unsourcedFields()`): `UsageRecord.subscriptionId` has
-  no column yet.
+- `UsageRecord.subscriptionId` is derived: the meter names a catalog product, and
+  the org's live subscription to that product wins (transform
+  `usage_to_subscription`). Unknown meters or unsubscribed products stay unlinked.
+  `unsourcedFields()` is now empty for the revenue ontology.
 
 Persistence: `saveLineage(db, graph, id)` and `loadLineage(db, registry, id)`
 use the `ontology_lineage` table (migration
