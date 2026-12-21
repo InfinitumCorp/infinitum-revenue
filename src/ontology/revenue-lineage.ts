@@ -4,8 +4,8 @@
 // fails loudly when a column is renamed.
 //
 // Fields with no upstream yet (unsourcedFields()) are honest gaps, not omissions
-// to paper over: Subscription.canceledAt, Payment.invoiceId and
-// UsageRecord.subscriptionId have no column today.
+// to paper over: Subscription.canceledAt and UsageRecord.subscriptionId have no
+// column today.
 
 import type { OntologyRegistry } from "./registry.js";
 import { LineageGraph, nodeId } from "./lineage.js";
@@ -69,6 +69,14 @@ export function registerRevenueLineage(g: LineageGraph, actor = "system"): Linea
   g.addEdge({ from: nodeId.column("stripe.invoices", "customer"), to: nodeId.transform("resolve_org_by_customer"), kind: "derives" }, actor);
   g.addEdge({ from: nodeId.column("postgres.orgs", "provider_customer_id"), to: nodeId.transform("resolve_org_by_customer"), kind: "derives" }, actor);
   g.addEdge({ from: nodeId.transform("resolve_org_by_customer"), to: nodeId.field("Invoice", "orgId"), kind: "derives" }, actor);
+
+  // payments has no invoice_id column: an invoice payment stores the invoice id in
+  // ref (recordInvoicePayment in src/services/refunds.ts), so Payment.invoiceId
+  // derives from ref together with purpose.
+  g.addNode({ kind: "transform", name: "invoice_ref_to_invoice_id", description: "When payments.purpose = 'invoice', payments.ref holds the invoice id.", owner: "billing" }, actor);
+  g.addEdge({ from: nodeId.column("postgres.payments", "ref"), to: nodeId.transform("invoice_ref_to_invoice_id"), kind: "derives" }, actor);
+  g.addEdge({ from: nodeId.column("postgres.payments", "purpose"), to: nodeId.transform("invoice_ref_to_invoice_id"), kind: "derives" }, actor);
+  g.addEdge({ from: nodeId.transform("invoice_ref_to_invoice_id"), to: nodeId.field("Payment", "invoiceId"), kind: "derives" }, actor);
 
   // monthlyAmountCents is computed, not stored: plan price x seats, normalised to a month.
   g.addNode({ kind: "transform", name: "normalise_monthly_amount", description: "priceCents x quantity (per seat) / 12 for yearly plans, rounded.", owner: "finance" }, actor);

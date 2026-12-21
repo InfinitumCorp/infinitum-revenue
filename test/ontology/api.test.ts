@@ -167,7 +167,9 @@ describe("ontology API: operator (finance)", () => {
     expect(prov.byKind.source?.length).toBeGreaterThan(0);
     expect((await call("GET", "/v1/admin/ontology/lineage/impact", ADMIN)).status).toBe(400);
     expect((await call("GET", "/v1/admin/ontology/lineage/impact?node=nope", ADMIN)).status).toBe(400);
-    expect((await call("GET", "/v1/admin/ontology/lineage/unsourced", ADMIN)).body.fields).toContain("field:Payment.invoiceId");
+    const unsourced = (await call("GET", "/v1/admin/ontology/lineage/unsourced", ADMIN)).body.fields;
+    expect(unsourced).not.toContain("field:Payment.invoiceId");
+    expect(unsourced).toEqual(["field:Subscription.canceledAt", "field:UsageRecord.subscriptionId"]);
 
     const paths = (await call("POST", "/v1/admin/ontology/paths", ADMIN, { from: { type: "Invoice", pk: "in_a" }, to: { type: "Plan", pk: "pro_m" } })).body.paths;
     expect(paths).toHaveLength(1);
@@ -176,5 +178,25 @@ describe("ontology API: operator (finance)", () => {
     expect(tools).toEqual(expect.arrayContaining(["ontology_metric", "ontology_impact"]));
     // finance sees PII of every org
     expect((await call("GET", `/v1/admin/ontology/objects/Customer/${b.orgId}`, ADMIN)).body.properties.email).toBe("bea@bea.test");
+  });
+
+  it("imports the real tables and plan catalog through the operator sync route", async () => {
+    // The two signup orgs are rows in `orgs`; the ontology Customers were seeded by hand with other emails.
+    expect((await call("POST", "/v1/admin/ontology/sync")).status).toBe(401);
+    // Org callers have no sync route (it is company-wide maintenance).
+    expect((await call("POST", "/v1/ontology/sync", a.apiKey, {})).status).toBe(404);
+
+    const res = await call("POST", "/v1/admin/ontology/sync", ADMIN, {});
+    expect(res.status).toBe(200);
+    const reports = res.body.synced as any[];
+    expect(reports.map((r) => r.type)).toEqual(["Plan", "Customer", "Subscription", "Payment", "UsageRecord"]);
+    expect(reports.every((r) => r.failed === 0), JSON.stringify(reports.flatMap((r) => r.issues))).toBe(true);
+    // The hand-seeded Customer rows are replaced by the system of record.
+    expect(reports.find((r) => r.type === "Customer")).toMatchObject({ read: 2, written: 2 });
+    expect((await call("GET", `/v1/admin/ontology/objects/Customer/${a.orgId}`, ADMIN)).body.properties).toMatchObject({ name: "Acme", email: "acme@x.test" });
+    // Catalog plans arrive too; a second run changes nothing.
+    const again = (await call("POST", "/v1/admin/ontology/sync", ADMIN, {})).body.synced as any[];
+    expect(again.find((r) => r.type === "Plan")).toMatchObject({ written: 0, unchanged: expect.any(Number) });
+    expect(again.find((r) => r.type === "Customer")).toMatchObject({ written: 0, unchanged: 2 });
   });
 });

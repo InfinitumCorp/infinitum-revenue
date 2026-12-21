@@ -128,6 +128,7 @@ Product apps take payments by sending the user's Cumulus ID token to `POST /v1/s
 | `POST /v1/admin/ontology/metrics/:name`, `POST /v1/admin/ontology/paths` | Operator: evaluate a governed metric (MRR, ARR, churn rate, LTV; optional `groupBy`/`where`) and shortest link paths |
 | `GET /v1/admin/ontology/lineage`, `.../lineage/impact`, `.../lineage/provenance`, `.../lineage/unsourced` | Operator: lineage graph, downstream impact and upstream provenance of an object or field, fields with no known source |
 | `GET /v1/admin/ontology/audit`, `GET /v1/admin/ontology/audit/verify` | Operator: append-only hash-chained action audit log and its integrity check |
+| `POST /v1/admin/ontology/sync` | Operator: import the real tables (`orgs`, `subscriptions`, `payments`, `usage_events`) and the plan catalog into the ontology store; idempotent, reports rejected rows |
 | `POST /v1/licences/verify`, `GET /v1/licences/public-key` | Verify a signed licence (devices can verify offline with the public key) |
 | `POST /v1/webhooks/payments` | Stripe webhook (signature-verified, processed once) |
 | **Admin** | `orgs/:id/approve`, `orgs/:id/verify-defense`, `orgs/:id/usage`, `engagements`, `milestones/:id/invoice`, `orders/:id/invoice-balance`, `orders/:id/fulfil`, `licences` (issue/revoke), `usage/flush`, `reports/revenue` |
