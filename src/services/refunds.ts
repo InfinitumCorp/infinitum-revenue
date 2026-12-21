@@ -103,7 +103,10 @@ export async function applyRefund(db: Db, a: { paymentIntentId: string; cumulati
   switch (p.purpose) {
     case "credits": {
       const pack = CREDIT_PACKS.find((x) => x.id === p.ref);
-      const clawback = Math.round((pack?.creditCents ?? amount) * share);
+      // Work from the cumulative target so rounding on partial refunds never leaves credits unclawed (or over-clawed).
+      const target = Math.round(((pack?.creditCents ?? amount) * cumulative) / amount);
+      const [done] = await db.query("select coalesce(-sum(delta_cents),0)::bigint as cents from credit_ledger where reason='refund' and starts_with(ref, $1)", [`${p.payment_intent_id}:`]);
+      const clawback = Math.max(0, target - Number(done!.cents));
       await db.query("insert into credit_ledger (id, org_id, delta_cents, reason, ref) values ($1,$2,$3,'refund',$4) on conflict do nothing",
         [newId("cred"), p.org_id, -clawback, ref]);
       detail.creditsClawedBackCents = clawback;

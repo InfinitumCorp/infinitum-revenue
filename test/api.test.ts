@@ -509,6 +509,15 @@ describe("contracts, licences, referrals", () => {
 });
 
 describe("refunds and disputes", () => {
+  it("claws back exactly the pack credits across partial refunds despite rounding", async () => {
+    const { orgId, apiKey } = await signup("Cr");
+    const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_100" });
+    await webhook({ kind: "checkout.completed", sessionId: co.body.id, paymentIntentId: "pi_c", purpose: "credits", ref: "credits_100", orgId, amountCents: 10000 } as any);
+    const before = (await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents;
+    for (const c of [3333, 6666, 10000]) await webhook({ kind: "charge.refunded", paymentIntentId: "pi_c", amountCents: c } as any);
+    expect((await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents).toBe(before - 10500);
+  });
+
   it("reverses the contributor share and ends the licence on a full refund, exactly once", async () => {
     const seller = await signup("S", "individual");
     const buyer = await signup("B");
