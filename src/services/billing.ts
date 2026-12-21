@@ -1,4 +1,5 @@
 /** Orgs, API keys, subscriptions, entitlements, metered usage and prepaid credits. */
+import { ipBucket } from "../ip-bucket.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { newId, type Db } from "../db.js";
 import { atrestOf, type Ctx, fail, audit } from "../context.js";
@@ -26,7 +27,7 @@ export const MAX_SIGNUPS_PER_IP_PER_DAY = 10;
 
 /** Keyed hash so the stored value cannot be reversed to an address by brute force without the key. */
 const signupIpHash = (ctx: Ctx, ip: string) =>
-  createHmac("sha256", ctx.config.adminApiKey || "infinitum-signup-dev").update(`signup:${ip}`).digest("hex").slice(0, 32);
+  createHmac("sha256", ctx.config.adminApiKey || "infinitum-signup-dev").update(`signup:${ipBucket(ip)}`).digest("hex").slice(0, 32);
 
 export async function createOrg(ctx: Ctx, a: { name: string; email?: string; kind: OrgKind; referralCode?: string; ip?: string }) {
   return ctx.db.tx(async (db) => {

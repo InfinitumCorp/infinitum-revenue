@@ -1,3 +1,4 @@
+import { ipBucket } from "../ip-bucket.js";
 import { createHmac } from "node:crypto";
 import { fail, type Ctx } from "../context.js";
 import type { Db } from "../db.js";
@@ -145,7 +146,7 @@ async function lastProofAt(db: Db, wallet: string): Promise<number | null> {
 const replayed = (): never =>
   fail(401, "replayed_signature", "This signed message was already used. Sign the change again with the wallet.");
 
-const ipHash = (ctx: Ctx, ip: string) => createHmac("sha256", ctx.config.adminApiKey || "infinitum-drop-dev").update(ip).digest("hex").slice(0, 32);
+const ipHash = (ctx: Ctx, ip: string) => createHmac("sha256", ctx.config.adminApiKey || "infinitum-drop-dev").update(ipBucket(ip)).digest("hex").slice(0, 32);
 
 /**
  * Register a wallet, or update its picks. Re-registering keeps the original
