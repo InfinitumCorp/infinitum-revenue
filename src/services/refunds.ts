@@ -93,6 +93,8 @@ export async function applyRefund(db: Db, a: { paymentIntentId: string; cumulati
   const amount = Number(p.amount_cents);
   // A zero-value payment has nothing to return, and the pro-rata maths below would divide by zero.
   if (!(amount > 0)) return { applied: false, reason: "no_value" };
+  // A non-numeric cumulative amount must not reach the database (it would fail the whole webhook transaction forever).
+  if (!Number.isFinite(a.cumulativeCents)) return { applied: false, reason: "invalid_amount" };
   const cumulative = Math.min(amount, a.cumulativeCents);
   const delta = cumulative - Number(p.refunded_cents);
   if (delta <= 0) return { applied: false, reason: "already_applied" };

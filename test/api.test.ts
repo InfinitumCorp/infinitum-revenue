@@ -509,6 +509,17 @@ describe("contracts, licences, referrals", () => {
 });
 
 describe("refunds and disputes", () => {
+  it("rejects a non-finite cumulative refund amount without touching the payment", async () => {
+    const { orgId, apiKey } = await signup("CrN");
+    const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_100" });
+    await webhook({ kind: "checkout.completed", sessionId: co.body.id, paymentIntentId: "pi_nan", purpose: "credits", ref: "credits_100", orgId, amountCents: 1000 } as any);
+    const { applyRefund } = await import("../src/services/refunds.js");
+    const r = await applyRefund(db, { paymentIntentId: "pi_nan", cumulativeCents: Number.NaN, eventId: "evt_nan" });
+    expect(r).toEqual({ applied: false, reason: "invalid_amount" });
+    const [p] = await db.query("select refunded_cents from payments where payment_intent_id='pi_nan'");
+    expect(Number(p!.refunded_cents)).toBe(0);
+  });
+
   it("ignores refunds on a zero-value payment instead of dividing by zero", async () => {
     const { orgId, apiKey } = await signup("CrV");
     const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_100" });
