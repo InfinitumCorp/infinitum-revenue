@@ -509,6 +509,46 @@ describe("contracts, licences, referrals", () => {
 });
 
 describe("refunds and disputes", () => {
+  it("rejects a non-finite cumulative refund amount without touching the payment", async () => {
+    const { orgId, apiKey } = await signup("CrN");
+    const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_100" });
+    await webhook({ kind: "checkout.completed", sessionId: co.body.id, paymentIntentId: "pi_nan", purpose: "credits", ref: "credits_100", orgId, amountCents: 1000 } as any);
+    const { applyRefund } = await import("../src/services/refunds.js");
+    const r = await applyRefund(db, { paymentIntentId: "pi_nan", cumulativeCents: Number.NaN, eventId: "evt_nan" });
+    expect(r).toEqual({ applied: false, reason: "invalid_amount" });
+    const [p] = await db.query("select refunded_cents from payments where payment_intent_id='pi_nan'");
+    expect(Number(p!.refunded_cents)).toBe(0);
+  });
+
+  it("ignores refunds on a zero-value payment instead of dividing by zero", async () => {
+    const { orgId, apiKey } = await signup("CrV");
+    const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_100" });
+    await webhook({ kind: "checkout.completed", sessionId: co.body.id, paymentIntentId: "pi_zero", purpose: "credits", ref: "credits_100", orgId, amountCents: 0 } as any);
+    const before = (await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents;
+    const r = await webhook({ kind: "charge.refunded", paymentIntentId: "pi_zero", amountCents: 500 } as any);
+    expect(r.refund.applied).toBe(false);
+    expect((await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents).toBe(before);
+  });
+
+  it("writes no zero-value ledger row when a refund claws back nothing", async () => {
+    const { orgId, apiKey } = await signup("CrZ");
+    const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_100" });
+    await webhook({ kind: "checkout.completed", sessionId: co.body.id, paymentIntentId: "pi_cz", purpose: "credits", ref: "credits_100", orgId, amountCents: 100000 } as any);
+    const before = (await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents;
+    const r = await webhook({ kind: "charge.refunded", paymentIntentId: "pi_cz", amountCents: 1 } as any);
+    expect(r.refund.creditsClawedBackCents).toBe(0);
+    expect((await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents).toBe(before);
+  });
+
+  it("claws back exactly the pack credits across partial refunds despite rounding", async () => {
+    const { orgId, apiKey } = await signup("Cr");
+    const co = await call("POST", "/v1/credits/checkout", apiKey, { packId: "credits_100" });
+    await webhook({ kind: "checkout.completed", sessionId: co.body.id, paymentIntentId: "pi_c", purpose: "credits", ref: "credits_100", orgId, amountCents: 10000 } as any);
+    const before = (await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents;
+    for (const c of [3333, 6666, 10000]) await webhook({ kind: "charge.refunded", paymentIntentId: "pi_c", amountCents: c } as any);
+    expect((await call("GET", "/v1/me/entitlements", apiKey)).body.credits_cents).toBe(before - 10500);
+  });
+
   it("reverses the contributor share and ends the licence on a full refund, exactly once", async () => {
     const seller = await signup("S", "individual");
     const buyer = await signup("B");
@@ -526,6 +566,20 @@ describe("refunds and disputes", () => {
     expect(e.availableCents + e.pendingCents).toBe(0); // the held 7,000 is cancelled out by the reversal
     const report = await call("GET", "/v1/admin/reports/revenue", ADMIN);
     expect(report.body.marketplace.gmv).toBe(0);
+  });
+
+  it("reverses exactly the contributor share across partial licence refunds despite rounding", async () => {
+    const seller = await signup("S", "individual");
+    const buyer = await signup("B");
+    await call("POST", "/v1/consents", seller.apiKey, { product: "hrvst" });
+    const a = await call("POST", "/v1/marketplace/assets", seller.apiKey, { product: "hrvst", title: "t", permittedUses: ["research"], priceCents: 10000, contentHash: "sha256:" + "c".repeat(64) });
+    const lic = await call("POST", `/v1/marketplace/assets/${a.body.id}/licence`, buyer.apiKey, { use: "research" });
+    await webhook({ kind: "checkout.completed", sessionId: "cs", paymentIntentId: "pi_lp", purpose: "licence", ref: lic.body.licenceId, orgId: buyer.orgId, amountCents: 10000 } as any);
+    const reversed: number[] = [];
+    for (const c of [3333, 6666, 10000]) reversed.push((await webhook({ kind: "charge.refunded", paymentIntentId: "pi_lp", amountCents: c } as any)).refund.contributorReversedCents);
+    expect(reversed.reduce((x, y) => x + y, 0)).toBe(8500);
+    const e = (await call("GET", "/v1/earnings", seller.apiKey)).body;
+    expect(e.availableCents + e.pendingCents).toBe(0);
   });
 
   it("refuses and fully refunds a licence paid after consent was withdrawn, without crediting the contributor", async () => {
