@@ -18,4 +18,12 @@ describe("canonicalJson / auditHash", () => {
     expect(canonicalJson([1, 2])).not.toBe(canonicalJson([2, 1]));
     expect(canonicalJson([])).not.toBe(canonicalJson({}));
   });
+
+  it("drops undefined object keys, maps undefined array items to null, and handles primitives", () => {
+    expect(canonicalJson({ a: 1, b: undefined })).toBe(canonicalJson({ a: 1 }));
+    expect(canonicalJson([undefined, 1])).toBe("[null,1]");
+    expect(canonicalJson(undefined)).toBe("null");
+    expect(canonicalJson(null)).toBe("null");
+    expect(canonicalJson("x")).toBe('"x"');
+  });
 });
