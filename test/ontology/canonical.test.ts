@@ -13,4 +13,9 @@ describe("canonicalJson / auditHash", () => {
     expect(auditHash({ a: 1 })).not.toBe(auditHash({ a: 2 }));
     expect(auditHash({ a: 1 })).toMatch(/^[0-9a-f]{64}$/);
   });
+
+  it("distinguishes arrays from objects and keeps array order significant", () => {
+    expect(canonicalJson([1, 2])).not.toBe(canonicalJson([2, 1]));
+    expect(canonicalJson([])).not.toBe(canonicalJson({}));
+  });
 });
