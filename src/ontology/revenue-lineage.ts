@@ -4,8 +4,8 @@
 // fails loudly when a column is renamed.
 //
 // Fields with no upstream yet (unsourcedFields()) are honest gaps, not omissions
-// to paper over: Subscription.canceledAt, Payment.invoiceId and
-// UsageRecord.subscriptionId have no column today.
+// to paper over. Every field now has a source: derived ones (Subscription.canceledAt,
+// Payment.invoiceId, UsageRecord.subscriptionId) go through a named transform.
 
 import type { OntologyRegistry } from "./registry.js";
 import { LineageGraph, nodeId } from "./lineage.js";
@@ -69,6 +69,28 @@ export function registerRevenueLineage(g: LineageGraph, actor = "system"): Linea
   g.addEdge({ from: nodeId.column("stripe.invoices", "customer"), to: nodeId.transform("resolve_org_by_customer"), kind: "derives" }, actor);
   g.addEdge({ from: nodeId.column("postgres.orgs", "provider_customer_id"), to: nodeId.transform("resolve_org_by_customer"), kind: "derives" }, actor);
   g.addEdge({ from: nodeId.transform("resolve_org_by_customer"), to: nodeId.field("Invoice", "orgId"), kind: "derives" }, actor);
+
+  // payments has no invoice_id column: an invoice payment stores the invoice id in
+  // ref (recordInvoicePayment in src/services/refunds.ts), so Payment.invoiceId
+  // derives from ref together with purpose.
+  g.addNode({ kind: "transform", name: "invoice_ref_to_invoice_id", description: "When payments.purpose = 'invoice', payments.ref holds the invoice id.", owner: "billing" }, actor);
+  g.addEdge({ from: nodeId.column("postgres.payments", "ref"), to: nodeId.transform("invoice_ref_to_invoice_id"), kind: "derives" }, actor);
+  g.addEdge({ from: nodeId.column("postgres.payments", "purpose"), to: nodeId.transform("invoice_ref_to_invoice_id"), kind: "derives" }, actor);
+  g.addEdge({ from: nodeId.transform("invoice_ref_to_invoice_id"), to: nodeId.field("Payment", "invoiceId"), kind: "derives" }, actor);
+
+  // subscriptions has no canceled_at column: a canceled row's updated_at is the moment it was canceled.
+  g.addNode({ kind: "transform", name: "canceled_at_from_status", description: "When subscriptions.status = 'canceled', canceledAt = subscriptions.updated_at.", owner: "billing" }, actor);
+  g.addEdge({ from: nodeId.column("postgres.subscriptions", "status"), to: nodeId.transform("canceled_at_from_status"), kind: "derives" }, actor);
+  g.addEdge({ from: nodeId.column("postgres.subscriptions", "updated_at"), to: nodeId.transform("canceled_at_from_status"), kind: "derives" }, actor);
+  g.addEdge({ from: nodeId.transform("canceled_at_from_status"), to: nodeId.field("Subscription", "canceledAt"), kind: "derives" }, actor);
+
+  // usage_events has no subscription column: the meter names a product, and the org's
+  // subscription to that product is the one the usage belongs to.
+  g.addNode({ kind: "transform", name: "usage_to_subscription", description: "usage_events.meter -> catalog meter product; subscriptionId = the org's live subscription to that product (latest updated if none live).", owner: "billing" }, actor);
+  for (const [tbl, col] of [["usage_events", "org_id"], ["usage_events", "meter"], ["subscriptions", "org_id"], ["subscriptions", "product"], ["subscriptions", "status"], ["subscriptions", "updated_at"]]) {
+    g.addEdge({ from: nodeId.column(`postgres.${tbl}`, col), to: nodeId.transform("usage_to_subscription"), kind: "derives" }, actor);
+  }
+  g.addEdge({ from: nodeId.transform("usage_to_subscription"), to: nodeId.field("UsageRecord", "subscriptionId"), kind: "derives" }, actor);
 
   // monthlyAmountCents is computed, not stored: plan price x seats, normalised to a month.
   g.addNode({ kind: "transform", name: "normalise_monthly_amount", description: "priceCents x quantity (per seat) / 12 for yearly plans, rounded.", owner: "finance" }, actor);

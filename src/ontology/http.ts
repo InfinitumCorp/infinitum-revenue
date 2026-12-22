@@ -49,6 +49,8 @@ export interface OntologyRouteOptions {
   scope?: (c: Context<any>, type: string) => Filter | undefined;
   /** Mount company-wide routes: metrics, lineage, paths, audit. */
   operator?: boolean;
+  /** Operator-only maintenance: import the system of record into the store (POST /sync). */
+  sync?: () => Promise<unknown>;
 }
 
 /** Map ontology errors to the API's { error: { code, message } } shape; undefined for other errors. */
@@ -267,6 +269,11 @@ export function ontologyRoutes(getState: () => OntologyState, opts: OntologyRout
     }),
   }));
   r.get("/audit/verify", async (c) => c.json(await getState().actions.verifyAudit()));
+
+  if (opts.sync) {
+    const runSync = opts.sync;
+    r.post("/sync", async (c) => c.json({ synced: await runSync() }));
+  }
 
   return r;
 }

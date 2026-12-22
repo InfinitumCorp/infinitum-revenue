@@ -135,6 +135,12 @@ Object types:
 Subscription also has a derived `monthlyAmountCents` property: the plan price
 × quantity (when billed per seat), normalised to one month.
 
+Enumerations follow the real data: `Plan.channel` is `self_serve`,
+`sales_assisted` or `contract` (all three are in `src/catalog.ts`), and
+`Payment.purpose` is `credits`, `order`, `licence`, `mission`, `subscription`
+or `invoice` (invoice payments recorded by `recordInvoicePayment` in
+`src/services/refunds.ts`).
+
 Links (all bidirectional, all foreign-key backed):
 
 - Customer `has_subscription` Subscription (1:N)
@@ -223,8 +229,15 @@ Seeded revenue lineage (`buildRevenueLineage(reg)`):
   `interval` and `perSeat`, plus Subscription `quantity` and `planId`. So
   `impact("column:catalog.PLANS.priceCents")` reaches `mrr`, `arr`, `arpa`,
   `ltv` and whoever reads them, but not `churn_rate`.
-- Known gaps (reported by `unsourcedFields()`): `Payment.invoiceId`,
-  `Subscription.canceledAt` and `UsageRecord.subscriptionId` have no column yet.
+- `Payment.invoiceId` is derived from `payments.ref` together with
+  `payments.purpose`: the table has no `invoice_id` column, an invoice payment
+  keeps the invoice id in `ref` (`recordInvoicePayment`).
+- `Subscription.canceledAt` is derived: for a canceled row, `updated_at` is the
+  cancel time (transform `canceled_at_from_status`).
+- `UsageRecord.subscriptionId` is derived: the meter names a catalog product, and
+  the org's live subscription to that product wins (transform
+  `usage_to_subscription`). Unknown meters or unsubscribed products stay unlinked.
+  `unsourcedFields()` is now empty for the revenue ontology.
 
 Persistence: `saveLineage(db, graph, id)` and `loadLineage(db, registry, id)`
 use the `ontology_lineage` table (migration
@@ -397,12 +410,42 @@ Operator-only routes (`/v1/admin/ontology`):
 | `GET /lineage/unsourced` | - | `{ fields }` with no known source |
 | `GET /audit` | `?afterSeq=&limit=&action=&actor=` | `{ entries }` from the audit log |
 | `GET /audit/verify` | - | `{ ok, checked, ... }` from `verifyAudit()` |
+| `POST /sync` | - | `{ synced }`: one report per object type (see Sync below) |
 
 The ontology tables are created by `migrate()` and the migrations under
 `supabase/migrations/` (`ontology_objects`, `ontology_links`,
 `ontology_registry`, `ontology_lineage`, `ontology_audit`). The router is
 built lazily on the first request, so the app starts even when the ontology
 tables are empty.
+
+## Sync from the system of record (`syncRevenueOntology`)
+
+The store starts empty; `syncRevenueOntology(db, store)` in
+`src/ontology/sync.ts` fills it from the product's real data: the `orgs`,
+`subscriptions`, `payments` and `usage_events` tables plus the `PLANS` catalog.
+It is the same column map the lineage graph declares
+(`REVENUE_TABLE_MAPPINGS`), so the two cannot disagree about what maps where.
+
+- Order: Plan, Customer, Subscription, Payment, UsageRecord, so every foreign
+  key points at an object that already exists.
+- `bigint`/`numeric` columns arrive as strings and are stored as the number the
+  registry declares; timestamps are stored as ISO-8601; `null` is omitted.
+- `Subscription.monthlyAmountCents` is derived with `monthlyAmountCents(plan,
+  quantity)` (price × seats, yearly / 12, rounded), so MRR, ARR, ARPA and LTV
+  compute on synced rows.
+- A payment with purpose `invoice` gets `invoiceId = ref` when that Invoice is
+  already in the ontology (which creates the `settles` link); otherwise it is
+  left unset.
+- Idempotent: an object whose properties did not change is not rewritten (its
+  version and `updatedAt` stay put); a changed row replaces the object with
+  `putObject`. Nothing is deleted.
+- A row the ontology rejects (unknown purpose, a plan not in the catalog, a
+  missing required column) is counted in `failed` and listed in `issues` with
+  its primary key and the validation message. It is never coerced to pass.
+
+Returns one report per type: `{ type, read, written, unchanged, failed, issues }`.
+Invoices live only in Stripe (no table), so they are not imported here.
+`POST /v1/admin/ontology/sync` runs it on demand for the operator.
 
 ## Changelog and persistence
 
@@ -422,7 +465,7 @@ dependency order. It rejects:
 
 1. Add or change definitions in `src/ontology/revenue.ts`, or in a new
    `register*Ontology(reg)` function for another product.
-2. Add tests next to `test/ontology/registry.test.ts`, `store.test.ts`, `metrics.test.ts`, `lineage.test.ts`, `actions.test.ts` and `api.test.ts`. `npm test` runs
+2. Add tests next to `test/ontology/registry.test.ts`, `store.test.ts`, `metrics.test.ts`, `lineage.test.ts`, `actions.test.ts`, `sync.test.ts` and `api.test.ts`. `npm test` runs
    everything under `test/`.
 3. For a breaking schema change, use `updateObjectType(..., { allowBreaking: true })`.
    First fix any links or metrics that the change would strand.

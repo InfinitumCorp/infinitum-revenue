@@ -18,6 +18,7 @@ import * as drop from "./services/drop.js";
 import { geoMiddleware } from "./geo/hook.js";
 import { looksLikeJwt } from "./cid.js";
 import { buildOntologyState, ontologyErrorResponse, ontologyRoutes, orgScope, type OntologyState } from "./ontology/http.js";
+import { syncRevenueOntology } from "./ontology/sync.js";
 
 /** How the caller proved who they are: an org API key, the billing hub's partner key, or a Cumulus ID token. */
 type Env = { Variables: { org: billing.Org; via: "api_key" | "partner" | "cid" } };
@@ -254,7 +255,11 @@ main{max-width:28rem;padding:2rem;border:1px solid #000}h1{font-size:1.25rem;mar
   // metrics, lineage, paths and the audit log; org callers get their own rows (see v1 below).
   let ontology: OntologyState | undefined;
   const ontologyState = () => (ontology ??= buildOntologyState(db));
-  admin.route("/ontology", ontologyRoutes(ontologyState, { operator: true, principal: () => ({ id: "admin:operator", roles: ["finance"] }) }));
+  admin.route("/ontology", ontologyRoutes(ontologyState, {
+    operator: true,
+    principal: () => ({ id: "admin:operator", roles: ["finance"] }),
+    sync: () => syncRevenueOntology(db, ontologyState().store),
+  }));
 
   admin.post("/usage/flush", async (c) => c.json(await billing.flushUnreportedUsage(ctx)));
   admin.get("/reports/revenue", async (c) => c.json(await revenueReport(db)));
