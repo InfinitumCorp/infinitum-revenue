@@ -26,4 +26,10 @@ describe("canonicalJson / auditHash", () => {
     expect(canonicalJson(null)).toBe("null");
     expect(canonicalJson("x")).toBe('"x"');
   });
+
+  it("sorts keys by code unit, escapes strings, and keeps nested null/number/boolean values", () => {
+    expect(canonicalJson({ b: null, a: true, "c\"d": 0 })).toBe('{"a":true,"b":null,"c\\"d":0}');
+    expect(canonicalJson({ B: 1, a: 2 })).toBe('{"B":1,"a":2}');
+    expect(canonicalJson({ a: { b: [null, false, 1.5] } })).toBe('{"a":{"b":[null,false,1.5]}}');
+  });
 });
