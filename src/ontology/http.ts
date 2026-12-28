@@ -134,6 +134,12 @@ function readToolDescriptors(operator: boolean): ToolDescriptor[] {
         metric: { type: "string" }, groupBy: { type: "array", items: { type: "string" } }, where: { type: "object" } } } },
     { name: "ontology_impact", description: "Everything downstream of a lineage node (e.g. field:Subscription.planId).",
       inputSchema: { type: "object", additionalProperties: false, required: ["node"], properties: { node: { type: "string" }, maxDepth: { type: "integer" } } } },
+    { name: "ontology_provenance", description: "Everything upstream of a lineage node: the sources and transformations it is derived from.",
+      inputSchema: { type: "object", additionalProperties: false, required: ["node"], properties: { node: { type: "string" }, maxDepth: { type: "integer" } } } },
+    { name: "ontology_paths", description: "Multi-hop link paths between two objects (maxDepth limited).",
+      inputSchema: { type: "object", additionalProperties: false, required: ["from", "to"], properties: {
+        from: { type: "object", required: ["type", "pk"], properties: ref }, to: { type: "object", required: ["type", "pk"], properties: ref },
+        linkTypes: { type: "array", items: { type: "string" } }, direction: { enum: ["out", "in", "both"] }, maxDepth: { type: "integer" }, limit: { type: "integer" } } } },
   );
   return tools;
 }

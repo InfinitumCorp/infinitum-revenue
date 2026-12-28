@@ -175,7 +175,7 @@ describe("ontology API: operator (finance)", () => {
     expect(paths).toHaveLength(1);
     expect(paths[0].steps.map((s: any) => s.linkType)).toEqual(["billed_to", "has_subscription", "on_plan"]);
     const tools = (await call("GET", "/v1/admin/ontology/tools", ADMIN)).body.tools.map((t: any) => t.name);
-    expect(tools).toEqual(expect.arrayContaining(["ontology_metric", "ontology_impact"]));
+    expect(tools).toEqual(expect.arrayContaining(["ontology_metric", "ontology_impact", "ontology_provenance", "ontology_paths"]));
     // finance sees PII of every org
     expect((await call("GET", `/v1/admin/ontology/objects/Customer/${b.orgId}`, ADMIN)).body.properties.email).toBe("bea@bea.test");
   });
