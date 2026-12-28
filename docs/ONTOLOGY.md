@@ -352,7 +352,7 @@ parameters).
 
 `GET /v1/ontology/tools` (or `/v1/admin/ontology/tools`) lists those action
 tools plus the read tools: `ontology_get_object`, `ontology_search` and
-`ontology_traverse`; the operator also gets `ontology_metric` and
+`ontology_traverse`; the operator also gets `ontology_metric`, `ontology_provenance`, `ontology_paths` and
 `ontology_impact`. Each tool's `inputSchema` matches the body of the route
 below, so an agent can call the HTTP route or map it onto a tool call.
 
