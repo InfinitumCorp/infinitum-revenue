@@ -293,7 +293,7 @@ export class StripePayments implements PaymentProvider {
 
 /** Creates/updates Stripe products, prices and billing meters from the catalog. Idempotent via lookup keys. */
 /** Customer-facing product names on Checkout and invoices (catalog ids are internal). */
-const productLabel = (p: string) => (p === "cndctr" ? ":\\ARCHITECT\\" : p);
+const productLabel = (p: string) => (p === "cndctr" ? "/CNDCTR/" : p);
 
 export async function syncCatalogToStripe(stripe: Stripe, log = console.log) {
   const existingMeters = await stripe.billing.meters.list({ limit: 100 });

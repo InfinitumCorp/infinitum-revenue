@@ -23,7 +23,7 @@ export const DROP = {
     { ticker: "VEIL", product: "VEIL</>™" },
     { ticker: "CMLS", product: "Cumulus://Cloud™" },
     { ticker: "SCLV", product: "SCALVS.ai™" },
-    { ticker: "ARCT", product: ":\\ARCHITECT\\™" },
+    { ticker: "ARCT", product: "/CNDCTR/™" },
     { ticker: "HRVST", product: "[HRVST]™" },
     { ticker: "EIDT", product: "ei·det·ic™" },
     { ticker: "SPCTR", product: "+SPCTR™" },
