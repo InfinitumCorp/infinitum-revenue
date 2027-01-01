@@ -179,7 +179,7 @@ How Russian clients reach their server: by the residency on their Cumulus ID acc
 | Cumulus Vault | `cumulus-vault-russia` | created 2026-11-12, zone a, internal 10.128.0.17, no public IP yet |
 | Cumulus Data Exchange | `cumulus-exchange-russia` | created 2026-11-12, zone e, internal 10.131.0.23, no public IP yet (no Firmament/CDAT ledger until that check clears) |
 | [HRVST] | `hrvst-russia` | to create; repo [hrvst-ru](https://github.com/InfinitumCorp/hrvst-ru) ready, host `ru-hrvst.infinitumcorporation.ai`, signs in at Cumulus ID Russia (client `hrvst` added in infinitum-nexus#310, merged; `ru-id` needs a redeploy to pick it up) |
-| /CNDCTR/ (Architect) | `cndctr-russia` | on hold: it calls Claude (`ANTHROPIC_API_KEY`), which the no-Claude-in-Russia rule forbids |
+| /CNDCTR/ | `cndctr-russia` | on hold: it calls Claude (`ANTHROPIC_API_KEY`), which the no-Claude-in-Russia rule forbids |
 | ei·det·ic | `eidetic-russia` | on hold (review 2026-11-28): facial recognition needs a Russian biometric-law and US export check, and the repo holds the E(O)N package `packages/eon-rf-defense` |
 | Zerkalo | `zerkalo-russia` | to create (4 vCPU / 8 GB / 30 GB); repo [zerkalo-ru](https://github.com/InfinitumCorp/zerkalo-ru) ready, host `ru-zerkalo.infinitumcorporation.ai`, client `zerkalo` added in infinitum-nexus#310 (merged; redeploy `ru-id`). William confirmed it is non-military on 2026-11-28 |
 | VEIL</> VPN (site and API) | `veil-russia` | to create (moves ru.infinitumveilvpn.app off russia-web); repo [veil-ru](https://github.com/InfinitumCorp/veil-ru) ready: site `ru.infinitumveilvpn.app`, control API `ru-api.infinitumveilvpn.app` on SQLite, node list empty until the Russian nodes are moved to it |

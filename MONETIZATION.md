@@ -12,7 +12,7 @@ Prices are **proposed launch prices** (in `src/catalog.ts`), set to be reviewed,
 | Product | Domain | State | Can it take money today? | In `RETURN_HOSTS`? |
 |---|---|---|---|---|
 | SCALVS.ai™ | scalvs.app | **Live and public.** Agents and CONJURE™ forecasts run on Workers AI. No provider key is needed. POSTs are rate-limited to 60 per minute per IP. | Not yet. No Checkout wired in the app. | yes |
-| :\ARCHITECT\ (catalog id `cndctr`) | rchtch.app | Live and public | Plans in the catalog. Stripe shows the :\ARCHITECT\ name. | yes |
+| /CNDCTR/ (catalog id `cndctr`) | rchtch.app | Live and public | Plans in the catalog. Stripe shows the /CNDCTR/ name. | yes |
 | Firmament Network™ / $FIRM Wallet™ | firmnetwork.app, firmwallet.app | Live and public | $FIRM Suite™ plan (free, bundles Cumulus://ID™, Mail and Drive) | no, add before checkout |
 | VEIL</> | infinitumveil.app, api.infinitumveilvpn.app | Live and public. Browser APK and extension downloads. | Free by design. Referral funnel (mechanism 13). | no, add before checkout |
 | Cumulus://Cloud™ | cumuluscloud.app | **Landing page only.** "In development", early access by email. | No. Mail (mail.cumuluscloud.app) stays behind sign-in. | yes |
@@ -22,14 +22,14 @@ Prices are **proposed launch prices** (in `src/catalog.ts`), set to be reviewed,
 
 `RETURN_HOSTS` (in `wrangler.jsonc`) lists the domains allowed to pass a Stripe `returnUrl` and call the customer API from the browser. Add a product's domain before it starts checkout.
 
-The products with users today (SCALVS.ai, :\ARCHITECT\, VEIL) are free. **No live product collects revenue yet.** The first job is to put Checkout in front of the products that are already live (section 4).
+The products with users today (SCALVS.ai, /CNDCTR/, VEIL) are free. **No live product collects revenue yet.** The first job is to put Checkout in front of the products that are already live (section 4).
 
 ## 1. The 13 revenue mechanisms
 
 | # | Mechanism | Products | Backend |
 |---|-----------|----------|---------|
-| 1 | **Subscriptions (flat or per seat)** with free tiers and trials | SCALVS.ai, :\ARCHITECT\, +SPCTR, METATRON¹⁰⁰, FABRIC Business, Cumulus Drive, [HRVST] Pro, E(O)N Plus, ORBIS Fleet, Academy, $FIRM Suite | `subscriptions/checkout`, Stripe Billing, `entitlements`, plan `bundle`s |
-| 2 | **Usage-based billing** (allowance included, then overage) | SCALVS tasks, :\ARCHITECT\ execution credits and verified outcomes, Spectre agent credits and Deal Rehearsals, CONJURE™ prediction runs (METATRON¹⁰⁰ and `@conjure` in each product), Cumulus storage/egress/vCPU/GPU/inference, ei·det·ic searches, Firmament attestations | `usage` → Stripe Billing Meters |
+| 1 | **Subscriptions (flat or per seat)** with free tiers and trials | SCALVS.ai, /CNDCTR/, +SPCTR, METATRON¹⁰⁰, FABRIC Business, Cumulus Drive, [HRVST] Pro, E(O)N Plus, ORBIS Fleet, Academy, $FIRM Suite | `subscriptions/checkout`, Stripe Billing, `entitlements`, plan `bundle`s |
+| 2 | **Usage-based billing** (allowance included, then overage) | SCALVS tasks, /CNDCTR/ execution credits and verified outcomes, Spectre agent credits and Deal Rehearsals, CONJURE™ prediction runs (METATRON¹⁰⁰ and `@conjure` in each product), Cumulus storage/egress/vCPU/GPU/inference, ei·det·ic searches, Firmament attestations | `usage` → Stripe Billing Meters |
 | 3 | **Prepaid credits** (with volume bonus) for people who don't want a plan | All metered products | `credits/checkout`, credit ledger |
 | 4 | **Hardware sales**: pay in full, or reserve with a deposit and get invoiced the balance at ship | #THRONE, E(O)N, ORBIS, POLLEN + Flower, SLUG | `orders`, balance invoice |
 | 5 | **Leasing / Robotics-as-a-Service** | #THRONE Book lease, SLUG RaaS, POLLEN Swarm Ops | Lease plans in catalog |
@@ -47,7 +47,7 @@ The products with users today (SCALVS.ai, :\ARCHITECT\, VEIL) are free. **No liv
 | Product | How it earns |
 |---|---|
 | **SCALVS.ai** | Free (100 tasks) → Pro $29 → Team $49/seat → Private Tenant $2,500/mo; $0.02/task overage; 15% of the agent-template marketplace |
-| **:\ARCHITECT\** | Free → Pro $39 → Business $99/seat; $0.10/execution credit, $0.50 per verified outcome (charge for results, not clicks) |
+| **/CNDCTR/** | Free → Pro $39 → Business $99/seat; $0.10/execution credit, $0.50 per verified outcome (charge for results, not clicks) |
 | **+SPCTR** | $49 / $99 / $159 per seat; Deal Rehearsal $25/run as a premium add-on; agent credits |
 | **METATRON¹⁰⁰** | Consumer bundle of the whole suite: Personal $19, Family $39, Business $149, annual discount; CONJURE™ prediction runs metered ($0.25 over the allowance). Your best upsell, since it pulls in every other product. Live **@conjure** forecasts are wired in behind each product's sign-in (needs `CONJURE_URL` and `CONJURE_PRODUCT_KEY` on the server), so prediction runs have a real backend to meter |
 | **FABRIC** | Free personal (growth); Business $8/seat with compliance features; opt-in data revenue share (85% to users in $FAB once token payouts are approved, USD until then; 15% platform) |
@@ -139,11 +139,11 @@ Earnings land in a USD ledger. They are held to cover refunds and disputes: 14 d
 
 ## 8. Highest-leverage next moves
 
-1. **Charge for what is already live.** SCALVS.ai is public and its compute is paid by Infinitum (Workers AI). Add the free 100-task allowance and Pro Checkout before usage grows, using `subscriptions/checkout` with `scalvs.app` as an allowed return host. Do the same for :\ARCHITECT\ on rchtch.app.
+1. **Charge for what is already live.** SCALVS.ai is public and its compute is paid by Infinitum (Workers AI). Add the free 100-task allowance and Pro Checkout before usage grows, using `subscriptions/checkout` with `scalvs.app` as an allowed return host. Do the same for /CNDCTR/ on rchtch.app.
 2. **Watch the cost of free.** Workers AI usage and the per-IP rate limit on scalvs.app are the only spend controls today. Set a Cloudflare usage alert, and meter tasks through `usage` from day one so the free tier is enforceable.
 3. **Turn landing pages into a waitlist.** cumuluscloud.app and infinitumfabric.app collect early access by email link only. A real sign-up form (Cumulus://ID or a Supabase table) gives a measurable launch list.
 4. Ship METATRON¹⁰⁰ on mttrn.app as the hero bundle. It sells the whole ecosystem in one subscription, and CONJURE™ prediction runs are already metered. Done so far: the domain is an active Cloudflare zone, it's in `RETURN_HOSTS`, and it's in the Cumulus://ID CORS allowlist, with sign-in callbacks at `https://mttrn.app/api/auth/oauth/{provider}/callback`. Still to do: put a site or Worker on the domain that shows the `metatron_personal`, `metatron_family` and `metatron_business` checkout. The Personal plan has a 30-day trial.
-5. Use VEIL (free, live) + referral codes as the top of the funnel; measure conversion to SCALVS and :\ARCHITECT\ Pro.
+5. Use VEIL (free, live) + referral codes as the top of the funnel; measure conversion to SCALVS and /CNDCTR/ Pro.
 6. Open hardware **reservations with deposits**. They fund production and prove demand before manufacturing.
 7. Turn services engagements into managed-services retainers (recurring) at handover.
 8. Launch [HRVST] Missions with the prospective buyers in `ANCHOR_BUYERS`, in order: Premise, StoreSight (Field Agent), Roamler, BeMyEye, NielsenIQ. For opted-in web traffic, approach `TRAFFIC_BUYERS` in order: Similarweb, Comscore, Nielsen, Ipsos. The public contact for each is `docs/buyer-contacts.md`. Status is prospective: no contract, no org, and no licence until a person signs one. A restricted place or a traffic packet can be licensed only when the owner opts in. Traffic packets are aggregated (site host and referral, no query string). `VEIL</>` VPN is not a source. Buyers fund supply, so you don't pay for it. At 85% to contributors, the 20% mission fee is the main margin on data, so keep it.
